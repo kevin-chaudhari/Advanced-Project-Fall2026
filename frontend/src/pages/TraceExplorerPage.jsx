@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { Loader2, RefreshCw, AlertTriangle } from 'lucide-react'
 import { cx } from '../components/ui'
 import { ConfidenceIndicator, ReviewDecision } from '../components/primitives'
-import CommunicationGraph from '../components/trace/CommunicationGraph'
+import ConversationReplay from '../components/trace/ConversationReplay'
 import { AgentDetails, CollaborationPanel, Disagreements, EvidenceFlow, MessageInspector, RawEvents, ScoreChanges, TraceSummary, TraceTimeline } from '../components/trace/TracePanels'
 import { useDiagnostics, DATASETS } from '../state/DiagnosticsContext'
 import { getTrace, getTraceAgents, getTraceEvidence, getTraceHypotheses, getTraceMessages, getTraceTimeline, getTraceInsights, listTraces, sendQuery, traceReportUrl, traceArchiveUrl, traceExportUrl } from '../services/api'
@@ -197,16 +197,10 @@ export default function TraceExplorerPage() {
 
             <section aria-label="Trace summary" className="border-y border-line py-4"><TraceSummary summary={s} /></section>
 
-            <section className="grid gap-6 xl:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
-              <div className="min-w-0">
-                <h2 className="text-[13px] font-semibold text-ink mb-2">Who talked to whom</h2>
-                <CommunicationGraph graph={data.graph} selectedAgent={selectedAgent} onSelectAgent={(a) => { setSelectedAgent(a); setSelectedEdge(null) }}
-                  selectedEdge={selectedEdge} onSelectEdge={(e) => { setSelectedEdge(e); setSelectedAgent(null); setTab('timeline') }} />
-              </div>
-              <div className="min-w-0 xl:sticky xl:top-4 self-start rounded-xl border border-line bg-surface p-4">
-                <h2 className="text-[13px] font-semibold text-ink mb-2">Message</h2>
-                <MessageInspector message={message} messages={data.messages} hypotheses={data.hypotheses} onSelect={selectMessage} />
-              </div>
+            <section aria-label="Conversation replay">
+              <ConversationReplay messages={data.messages} timeline={data.timeline} hypotheses={data.hypotheses}
+                selectedAgent={selectedAgent} onSelectAgent={(a) => { setSelectedAgent(a); setSelectedEdge(null) }}
+                onOpenTimeline={selectMessage} />
             </section>
 
             <section>
@@ -239,8 +233,18 @@ export default function TraceExplorerPage() {
                   </div>
                 )}
                 {tab === 'collaboration' && <CollaborationPanel positions={data.positions} summary={s} onSelect={selectMessage} />}
-                {tab === 'timeline' && <TraceTimeline timeline={data.timeline} selectedId={selectedMsg} onSelect={setSelectedMsg}
-                  agentFilter={selectedAgent} edgeFilter={selectedEdge} onClearFilters={() => { setSelectedAgent(null); setSelectedEdge(null) }} />}
+                {tab === 'timeline' && (
+                  <div className="grid gap-6 xl:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
+                    <div className="min-w-0">
+                      <TraceTimeline timeline={data.timeline} selectedId={selectedMsg} onSelect={setSelectedMsg}
+                        agentFilter={selectedAgent} edgeFilter={selectedEdge} onClearFilters={() => { setSelectedAgent(null); setSelectedEdge(null) }} />
+                    </div>
+                    <div className="min-w-0 xl:sticky xl:top-4 self-start rounded-xl border border-line bg-surface p-4">
+                      <h2 className="text-[13px] font-semibold text-ink mb-2">Message</h2>
+                      <MessageInspector message={message} messages={data.messages} hypotheses={data.hypotheses} onSelect={setSelectedMsg} />
+                    </div>
+                  </div>
+                )}
                 {tab === 'agents' && <AgentDetails traceId={t.trace_id} agents={data.agentDetails.agents} agentOrder={data.agentDetails.agent_order}
                   selectedAgent={selectedAgent} onSelectAgent={setSelectedAgent} />}
                 {tab === 'evidence' && <EvidenceFlow evidence={data.evidence} />}
