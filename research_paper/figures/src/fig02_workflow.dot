@@ -1,0 +1,31 @@
+digraph G {
+  graph [rankdir=TB, fontname="Liberation Sans", nodesep=0.2, ranksep=0.17, pad=0.05];
+  node [shape=box, style="rounded,filled", fillcolor=white, color="#555555", fontname="Liberation Sans", fontsize=9, margin="0.07,0.03", width=2.6, penwidth=0.8];
+  edge [color="#444444", arrowsize=0.55, penwidth=0.8, fontname="Liberation Sans", fontsize=7.5];
+  q   [label="User query (text with readings)", fillcolor="#e8eef7"];
+  qp  [label="1  Query preparation\nreadings · units · missing channels · equipment"];
+  rag [label="2  Multi-stage RAG → EV-001…EV-00k"];
+  sc  [label="3  Hypothesis scoring (signature fit + kNN vote)"];
+  p1  [label="4  Private drafts (parallel)\nDiagnostic Expert ‖ Pattern Recognition ‖ Rapid Triage"];
+  col [label="5  Collaborative council\nshare → critique → update (≤3 rounds) → joint ranking", fillcolor="#e8eef7"];
+  ver [label="6  Verification + claim-check exchange"];
+  chk [label="7  Evidence check", shape=diamond, width=1.2, height=0.45, margin=0.02];
+  tr  [label="Targeted retrieval → re-run affected\nagent → council re-sync (≤2 rounds)", width=2.2];
+  amb [label="8  Ambiguity + factor-based confidence"];
+  cc  [label="9  Hard case?", shape=diamond, width=1.2, height=0.45, margin=0.02];
+  esc [label="Escalation council (≤2 rounds)", width=2.0];
+  fin [label="10 Final coordinator · claim validation"];
+  gate[label="11 Review gate G1–G8", shape=diamond, width=1.6, height=0.5, margin=0.02];
+  ar  [label="AUTO_RESOLVE", width=1.2];
+  hr  [label="REQUIRES_HUMAN_REVIEW", width=1.6, fillcolor="#f3e6e6"];
+  q->qp->rag->sc->p1->col->ver->chk;
+  chk->amb [label=" sufficient"];
+  chk->tr [label=" deficiency"];
+  tr->ver [constraint=false];
+  {rank=same; chk; tr}
+  amb->cc;
+  cc->fin [label=" no"];
+  cc->esc [label=" yes"]; esc->fin [constraint=false];
+  {rank=same; cc; esc}
+  fin->gate; gate->ar [label="all pass"]; gate->hr [label="any fails"];
+}

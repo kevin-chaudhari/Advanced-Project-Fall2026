@@ -1,0 +1,15 @@
+digraph G {
+  graph [rankdir=LR, fontname="Liberation Sans", nodesep=0.1, ranksep=0.5, pad=0.05];
+  node [shape=box, style="rounded,filled", fillcolor=white, color="#555555", fontname="Liberation Sans", fontsize=8.5, margin="0.06,0.03", penwidth=0.8];
+  edge [color="#555555", arrowsize=0.5, penwidth=0.7];
+  subgraph cluster_p { label="Pages (react-router)"; style=rounded; color="#888888"; fontsize=9;
+    ov [label="Overview  /"]; db [label="Agent dashboard  /dashboard"]; ch [label="Diagnostic chat  /chat"];
+    tx [label="Trace explorer  /traces/:id"]; an [label="Data & evaluation  /analysis"]; }
+  st [label="DiagnosticsContext\nhealth · dataset · runs[]\n(localStorage)", fillcolor="#e8eef7"];
+  subgraph cluster_e { label="FastAPI endpoints"; style=rounded; color="#888888"; fontsize=9;
+    e1 [label="GET /health"]; e2 [label="POST /query"]; e3 [label="GET /evaluation/results"];
+    e4 [label="GET /datasets/summary"]; e5 [label="GET /analyses"];
+    e6 [label="GET /traces, /traces/{id}\n/messages /timeline /agents\n/evidence /hypotheses /events\n/llm-calls /scores /export"];
+    e7 [label="GET /trace-insights/{id}"]; }
+  ov->e3; ch->st; db->st; st->e1; st->e2; tx->e6; tx->e7; an->e4; an->e3; an->e5; db->e6 [style=dashed];
+}

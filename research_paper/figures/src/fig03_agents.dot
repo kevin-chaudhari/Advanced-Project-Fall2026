@@ -1,0 +1,19 @@
+graph G {
+  graph [fontname="Liberation Sans", pad=0.1, splines=false, outputorder=edgesfirst];
+  node [shape=box, style="rounded,filled", fillcolor=white, color="#555555", fontname="Liberation Sans", fontsize=9, margin="0.07,0.04", penwidth=0.8];
+  edge [color="#666666", penwidth=0.9, fontname="Liberation Sans", fontsize=7.5, fontcolor="#333333"];
+  board [label="Shared message board\nDiagnosticState.messages\n(typed AgentMessage)", pos="0,0!", fillcolor="#e8eef7"];
+  de [label="Diagnostic Expert\nsignature fit + case vote\nα = 0.50", pos="-3.2,2.1!"];
+  pr [label="Pattern Recognition\nsimilarity-weighted precedent\nα = 0.35 (abstains if no match)", pos="3.2,2.1!"];
+  rt [label="Rapid Triage\nrules R-C*, R-B1, R-SIG\nα = 0.25 (0 if a safety rule fires)", pos="-4.3,0!"];
+  va [label="Verification Analyst\nevidence balance · claim checks\nα = 0.20", pos="4.3,0!"];
+  ad [label="Ambiguity Detection\nuncertainty flags · confidence\nasks the separating question", pos="-3.2,-2.1!"];
+  hc [label="Human Review Coordinator\nopens · moderates · SYNTHESIS\napplies the review gate", pos="3.2,-2.1!"];
+  l1 [shape=plaintext, style="", label="FINDING\nPOSITION_UPDATE\nCOUNTER_ARGUMENT", pos="-1.8,1.25!", fontsize=7.5];
+  l2 [shape=plaintext, style="", label="FINDING\nEVIDENCE_SHARE\nCOUNTER_ARGUMENT", pos="1.8,1.25!", fontsize=7.5];
+  l3 [shape=plaintext, style="", label="CHALLENGE\nHOLD", pos="-2.35,0.3!", fontsize=7.5];
+  l4 [shape=plaintext, style="", label="CHALLENGE\nVERIFICATION_RESULT", pos="2.5,0.3!", fontsize=7.5];
+  l5 [shape=plaintext, style="", label="QUESTION\nUNCERTAINTY_FLAG", pos="-1.8,-1.2!", fontsize=7.5];
+  l6 [shape=plaintext, style="", label="QUESTION\nSYNTHESIS", pos="1.75,-1.2!", fontsize=7.5];
+  de -- board; pr -- board; rt -- board; va -- board; ad -- board; hc -- board;
+}

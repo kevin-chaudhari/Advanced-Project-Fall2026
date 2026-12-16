@@ -1,0 +1,16 @@
+digraph G {
+  graph [rankdir=LR, fontname="Liberation Sans", nodesep=0.12, ranksep=0.28, pad=0.05];
+  node [shape=box, style="rounded,filled", fillcolor=white, color="#555555", fontname="Liberation Sans", fontsize=8.5, margin="0.06,0.03", penwidth=0.8];
+  edge [color="#444444", arrowsize=0.5, penwidth=0.8, fontname="Liberation Sans", fontsize=7.5];
+  subgraph cluster_f { label="Factors f_i ∈ (0,1] (weight w_i)"; style=rounded; color="#888888"; fontsize=8.5;
+    f1 [label="evidence quality (1)"]; f2 [label="hypothesis separation (1)"]; f3 [label="historical similarity (1)"];
+    f4 [label="data completeness (1)"]; f5 [label="contradictions (1)"]; f6 [label="retrieval quality (0.5)"];
+    f7 [label="agent agreement (0.5)\ncounted only if evidence ≥ 0.6"];
+  }
+  prod [label="C_ev = min(0.95, Π f_i^(w_i/2))\n× 0.9 if >70% synthetic\n(combined mode)", fillcolor="#e8eef7"];
+  blend [label="C = min(C_ev,\n(1−β)C_ev + β C_council)\nβ = 0.5"];
+  g [label="Review gate\nG1 C ≥ 0.65   G2 margin ≥ 0.15\nG3 no consistency violation\nG4 historical match   G5 no key channel missing\nG6 numeric readings   G7 claims evidence-backed\nG8 CRITICAL ⇒ C ≥ 0.80"];
+  ar [label="AUTO_RESOLVE"]; hr [label="REQUIRES_HUMAN_REVIEW\n(failed criteria listed)", fillcolor="#f3e6e6"];
+  f1->prod; f2->prod; f3->prod; f4->prod; f5->prod; f6->prod; f7->prod;
+  prod->blend->g; g->ar [label="all pass"]; g->hr [label="any fail"];
+}

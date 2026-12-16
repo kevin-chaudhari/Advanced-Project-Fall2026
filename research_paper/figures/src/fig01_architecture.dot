@@ -1,0 +1,44 @@
+digraph G {
+  graph [rankdir=TB, fontname="Liberation Sans", fontsize=10, nodesep=0.22, ranksep=0.32, pad=0.06, compound=true, newrank=true];
+  node  [shape=box, style="rounded,filled", fillcolor="white", color="#555555", fontname="Liberation Sans", fontsize=9, margin="0.08,0.04", penwidth=0.8];
+  edge  [color="#444444", arrowsize=0.55, penwidth=0.8, fontname="Liberation Sans", fontsize=7.5];
+  op [label="Human operator — asks, inspects, reviews, approves", fillcolor="#e8eef7", width=4.5];
+  subgraph cluster_fe { label="Frontend · React 18 + Vite (localhost:5173)"; style="rounded"; color="#888888"; fontsize=9;
+    pages [label="Pages: Overview · Agent dashboard · Diagnostic chat\nTrace explorer · Data & evaluation"];
+    ctx   [label="DiagnosticsContext\n(runs cached in localStorage)"];
+    apijs [label="services/api.js\n(axios client)"];
+  }
+  subgraph cluster_be { label="Backend · FastAPI (localhost:8000)"; style="rounded"; color="#888888"; fontsize=9;
+    main [label="main.py\nPOST /query · GET /health · /datasets/summary\n/evaluation/results · /analyses"];
+    tapi [label="services/trace_api.py\nGET /traces/* (read-only)"];
+    rt   [label="services/runtime.py\nknowledge bases · embedder · FAISS store"];
+  }
+  subgraph cluster_h { label="Orchestration harness — the system under observation"; style="rounded"; color="#888888"; fontsize=9;
+    qp  [label="Query\npreparation"];
+    rag [label="Multi-stage\nretrieval"];
+    ana [label="Hypothesis\nscoring"];
+    ag  [label="Six agents +\ncollaborative council", fillcolor="#e8eef7"];
+    ver [label="Feedback loop · claim\nvalidation · confidence\n· review gate"];
+  }
+  subgraph cluster_obs { label="AgentTrace"; style="rounded,filled"; fillcolor="#f4f4f4"; color="#888888"; fontsize=9;
+    recd [label="TraceRecorder"]; repo [label="TraceWriter /\nTraceReader"]; anl [label="TraceAnalyzer\n(derived views)"];
+  }
+  faiss [label="FAISS indexes\n(4 knowledge bases)", shape=cylinder, style=filled, fillcolor=white];
+  csv   [label="CSV records\nREAL / SYNTHETIC", shape=cylinder, style=filled, fillcolor=white];
+  sql   [label="SQLite analysis_store.db\nanalyses + 10 trace tables", shape=cylinder, style=filled, fillcolor=white];
+  llm   [label="Optional LLM\nOpenAI / Ollama", style="rounded,dashed,filled", fillcolor=white];
+
+  op -> pages;
+  pages -> ctx -> apijs;
+  apijs -> main [label=" HTTP/JSON"]; apijs -> tapi;
+  main -> rt; rt -> qp [lhead=cluster_h];
+  qp -> rag -> ana -> ag -> ver;
+  {rank=same; qp; rag; ana; ag; ver}
+  rag -> faiss; rt -> csv [style=dashed, arrowhead=none];
+  ag -> llm [style=dashed, label=" validated prompts"];
+  ag -> recd [style=dotted, label=" hooks"];
+  recd -> repo -> sql;
+  repo -> anl; anl -> tapi [constraint=false];
+  main -> sql [style=dashed, label=" analysis record", constraint=false];
+  {rank=same; faiss; csv; llm; recd}
+}

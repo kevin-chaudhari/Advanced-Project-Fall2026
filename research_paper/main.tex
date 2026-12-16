@@ -1,0 +1,665 @@
+\documentclass[conference,10pt]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{balance}
+\usepackage[htt]{hyphenat}
+\emergencystretch=1.5em
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\dbltopfraction}{0.9}
+\renewcommand{\textfraction}{0.07}
+\renewcommand{\floatpagefraction}{0.85}
+\renewcommand{\dblfloatpagefraction}{0.85}
+\setcounter{topnumber}{3}
+\setcounter{dbltopnumber}{2}
+\setcounter{totalnumber}{5}
+
+\graphicspath{{figures/}{screenshots/}}
+\newcommand{\code}[1]{\texttt{\small #1}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcommand{\sys}{Mission Control for Agentic AI}
+\newcommand{\SYN}{\textsc{synthetic}}
+\newcommand{\REAL}{\textsc{real}}
+\renewcommand{\algorithmicrequire}{\textbf{Input:}}
+\renewcommand{\algorithmicensure}{\textbf{Output:}}
+
+\begin{document}
+
+\title{Mission Control for Agentic AI: An Observability Framework for Human Oversight of Autonomous Multi-Agent Systems}
+
+\author{\IEEEauthorblockN{Kevinkumar Chaudhari}
+\IEEEauthorblockA{Department of Computer Science, Stony Brook University\\
+Stony Brook, NY, USA\\
+M.S. in Computer Science --- Advanced Project, Fall 2026}}
+
+\maketitle
+\thispagestyle{plain}
+\pagestyle{plain}
+
+\begin{abstract}
+Teams of autonomous AI agents reach decisions through conversation: they exchange messages, change their minds and settle disputes. When the outcome is an industrial maintenance decision, a person must be able to see which evidence each agent actually received, which claims were checked, how scores moved and why a case was or was not escalated. This paper presents \emph{\sys}, a full-stack system that makes a six-agent industrial fault-diagnosis council observable and keeps a human in control of its decisions. The system under observation combines deterministic query preparation, a four-pass retrieval-augmented generation (RAG) pipeline over FAISS indexes (semantic, metadata, numeric and historical retrieval with weighted fusion), evidence objects with explicit \REAL/\SYN{} provenance, a collaborative agent council based on log-linear opinion pooling, adversarial verification with a bounded targeted-retrieval feedback loop, deterministic claim validation, a factor-based confidence measure, and an explicit eight-criterion human-review gate. Its observability layer, \emph{AgentTrace}, persists every run to SQLite as an append-only, totally ordered event log with typed messages, observed message deliveries, agent executions with rendered model inputs, evidence provenance from retrieval to verification, hypothesis-state transitions, score changes and the code version; a React interface exposes these records in five views. On the repository's held-out benchmark of 246 cases, executed without an LLM in either system, the committed result files show diagnostic accuracy rising from 25.6\% (original pipeline) to 94.3\%, accuracy on 70 held-out real records from 14.3\% to 94.3\%, unsupported numeric claims falling from 24.7\% to 0\%, and retrieval hit@5 rising from 17.9\% to 96.1\%. An independent re-run of the current \code{main} branch reproduces these figures within 1.4 percentage points. We discuss why these numbers measure the deterministic evidence engine rather than LLM behaviour, and what they do not establish about deployment accuracy.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Multi-agent systems, agentic AI, industrial fault diagnosis, explainable AI, retrieval-augmented generation, AI observability, human-in-the-loop, agent tracing, evidence grounding.
+\end{IEEEkeywords}
+
+%=====================================================================
+\section{Introduction}
+%=====================================================================
+Large language model (LLM) agents that plan, call tools and talk to each other are moving from demonstrations into operational software~\cite{wang2024agentsurvey,guo2024masurvey}. Frameworks such as AutoGen~\cite{wu2023autogen}, MetaGPT~\cite{hong2024metagpt} and CAMEL~\cite{li2023camel} make it straightforward to assign roles to several agents and let them converse until they produce an answer, and multi-agent debate has been reported to improve factuality on reasoning benchmarks~\cite{du2024debate,liang2024divergent}. The same property that makes these systems attractive---decisions emerge from a conversation rather than from a single forward pass---also makes them hard to monitor. A recent analysis of failed multi-agent runs attributes many failures to system design, inter-agent misalignment and missing task verification rather than to a single faulty model call~\cite{cemri2025mast}. Diagnosing such failures requires knowing who said what to whom, whether a message was ever read, which evidence an agent actually saw, and which step changed the outcome.
+
+Four problems recur. First, \emph{hallucination}: generated text can contain fluent statements that no source supports~\cite{ji2023hallucination}, and in a sensor-diagnosis setting that includes invented readings for channels the operator never reported. Second, \emph{agreement is not evidence}: several agents that share the same context can agree for the same wrong reason. Third, \emph{conflicting decisions} between agents are often resolved implicitly, by whichever agent speaks last. Fourth, \emph{traceability}: ordinary application logs blur the difference between a record being retrieved, being delivered to an agent, and being relied upon in a claim.
+
+Industrial fault diagnosis is a suitable application for studying these problems. It is evidence-rich (multichannel sensor readings and historical cases), it has a well-defined label space of failure modes~\cite{jardine2006review,lei2020ifd}, it contains genuinely ambiguous cases (e.g., bearing wear versus rotor imbalance), and errors have operational cost, so a human must remain accountable for the final call~\cite{shneiderman2020hcai,parasuraman1997automation}.
+
+\sys{} is the author's Fall 2026 advanced project. It treats observability as a first-class requirement of an agentic system and pairs it with an evidence-first diagnostic harness. The contributions documented in this paper, all verified against the repository's \code{main} branch~\cite{repo}, are:
+\begin{enumerate}
+\item A \textbf{deterministic orchestration harness} around six cooperating agents in which evidence checking, targeted retrieval, claim validation, confidence and the review gate are explicit code rather than additional LLM agents (Sections~\ref{sec:arch}--\ref{sec:agents}).
+\item A \textbf{multi-stage RAG pipeline} whose output is a set of identified evidence objects with \REAL/\SYN{} provenance that agents must cite (Section~\ref{sec:rag}).
+\item A \textbf{collaborative council} in which agents exchange typed messages, critique each other and revise positions by log-linear pooling, while the council can lower but never raise evidence-based confidence (Sections~\ref{sec:agents},~\ref{sec:verif}).
+\item \textbf{AgentTrace}, a persistent, append-only trace model that separates observable records from derived views and from hidden model reasoning (Section~\ref{sec:trace}).
+\item A \textbf{five-view operator interface} built on these records (Section~\ref{sec:ui}), and a \textbf{reproducible benchmark} with honest caveats (Sections~\ref{sec:data}--\ref{sec:results}).
+\end{enumerate}
+
+\textit{Authorship and provenance.} The \code{main} branch history contains 18 commits by the author (two Git identities) between 30 September and 15 December 2026 and two commits by a collaborator, Karan Jain, merged as pull request \#2 from the \code{experiment-lab} branch; those two commits added the Experiment Lab and Fleet-analytics pages, trace insights, the robustness check and the reviewer approve/reject panel, which this paper mentions but does not claim as the author's work. The AgentTrace semantic conventions are adapted, as the repository documents, from the IBM\_Project2 AgentTrace layer~\cite{ibmproject2}. The first commit already contains most of the harness, so the Git history does not reveal earlier development steps; we therefore describe the system as it exists on \code{main} (commit \code{aac0ef3}) rather than its development history.
+
+%=====================================================================
+\section{Background and Related Work}
+%=====================================================================
+\textit{Multi-agent architectures and orchestration.} Classical multi-agent systems research defines agents by autonomy, reactivity and social ability~\cite{wooldridge1995agents}. LLM-based systems instantiate agents as prompted model calls and coordinate them by conversation~\cite{wu2023autogen,li2023camel}, standardized operating procedures~\cite{hong2024metagpt}, or interleaved reasoning and acting~\cite{yao2023react}, sometimes with self-reflection~\cite{shinn2023reflexion}. Surveys catalogue the resulting design space~\cite{wang2024agentsurvey,guo2024masurvey}. Multi-agent debate~\cite{du2024debate,liang2024divergent} motivates our council; we differ in three ways: positions are probability distributions produced by each agent's own deterministic method, they are combined by a stated pooling rule~\cite{genest1986pooling}, and the council is not allowed to raise confidence beyond what the evidence factors support.
+
+\textit{Retrieval-augmented generation and semantic retrieval.} RAG conditions generation on retrieved documents~\cite{lewis2020rag,gao2023ragsurvey}. Dense retrieval commonly uses sentence embeddings such as Sentence-BERT~\cite{reimers2019sbert} with distilled encoders such as MiniLM~\cite{wang2020minilm}, indexed with libraries like FAISS~\cite{johnson2021faiss}. For sensor data, text similarity alone is a weak signal: two records can be described with nearly identical words but differ in the reading that matters. Our retriever therefore fuses semantic similarity with a robust numeric distance and a historical label vote.
+
+\textit{Explainability and evidence grounding.} Explanations are most useful in high-stakes settings when they are faithful to the actual decision process~\cite{rudin2019stop,doshivelez2017rigorous}. We pursue faithfulness structurally: every statement an agent emits cites an evidence identifier, numbers are validated per sensor against the inputs, and unsupported sentences are removed before the operator sees them.
+
+\textit{AI observability and execution tracing.} Distributed tracing systems such as Dapper~\cite{sigelman2010dapper} established trace and span identifiers with low-overhead, always-on recording; OpenTelemetry now defines semantic conventions for generative-AI spans~\cite{otel_genai}. AgentOps work proposes a taxonomy of artefacts to trace across an agent's lifecycle~\cite{dong2024agentops}. Event sourcing~\cite{fowler2005eventsourcing} motivates storing an immutable event log from which views are derived. AgentTrace applies these ideas at the level of agent semantics: messages, observed deliveries, evidence relations, hypothesis states and score changes, rather than only latency spans.
+
+\textit{Human-in-the-loop AI.} Human-in-the-loop machine learning~\cite{mosqueira2023hitl} and human--AI interaction guidelines~\cite{amershi2019guidelines} stress making uncertainty visible and supporting efficient correction; automation research warns that people over-rely on automated advice~\cite{parasuraman1997automation}, and explanations do not automatically improve team performance~\cite{bansal2021whole}. Our review gate makes the escalation criteria explicit and lists the failed criteria rather than presenting an opaque score.
+
+\textit{Industrial fault diagnosis.} Data-driven fault diagnosis has progressed from feature-based classifiers to deep and transfer learning~\cite{lei2020ifd,jardine2006review}. Benchmarks used here include the UCI hydraulic test-rig data~\cite{helwig2015condition,helwig2018uci} and FailureSensorIQ, a multiple-choice benchmark about sensor--failure-mode relationships~\cite{constantinides2025failuresensoriq}. \sys{} is not proposed as a better fault classifier; its contribution is an architecture in which an agentic diagnosis is grounded, checked and auditable.
+
+%=====================================================================
+\section{Problem Definition and System Requirements}
+%=====================================================================
+\textit{Diagnostic problem.} Given a natural-language query that describes a machine and reports some subset of seven sensor channels (temperature, vibration, pressure, rotational speed, current, voltage, flow rate), the system must return (i) a failure-mode label from the knowledge base's label set or an explicit abstention (``insufficient evidence''), (ii) the evidence for and against it, (iii) a confidence value with its components, and (iv) a decision \code{AUTO\_RESOLVE} or \code{REQUIRES\_HUMAN\_REVIEW}. Channels not reported must stay unknown.
+
+\textit{Limitations addressed.} The repository's audit of the original pipeline (\code{docs/HARNESS\_IMPROVEMENTS.md}) records: median imputation of missing sensors that were then cited as observations; retrieval on question text only (hit@5 of 17.9\%); whole JSON outputs of earlier agents pasted into later prompts without identifiers; an offline fallback that emitted fixed numbers; LLM-reported confidence overwritten by another LLM; and every benchmark case flagged for review, so the flag carried no information.
+
+\textit{Functional requirements.} FR1: extract only stated readings, convert units, and record explicitly missing channels. FR2: retrieve evidence by meaning, metadata, numeric similarity and precedent. FR3: give every retrieved record and every harness-computed value a stable identifier. FR4: let several agents with different methods analyse, discuss and challenge the case. FR5: detect insufficient evidence and retrieve more, re-running only the affected agent. FR6: validate every claim before output. FR7: compute confidence from visible factors. FR8: decide escalation by explicit criteria. FR9: persist a complete, queryable trace of every run and expose it through an API and UI.
+
+\textit{Non-functional requirements.} Reliability: an agent failure must not abort a diagnosis, and tracing errors must never break a run. Transparency: every displayed value must be computed by the backend. Reproducibility: the deterministic path must produce identical results for identical inputs, and each trace must record the code version. Safety: synthetic data must never raise confidence, and safety rules (sensor consistency) must not be negotiated away in discussion. Privacy: API keys and headers must never reach the trace store.
+
+%=====================================================================
+\section{Overall System Architecture}\label{sec:arch}
+%=====================================================================
+Fig.~\ref{fig:arch} shows the components and their dependencies. The design separates three concerns: the \emph{system under observation} (the orchestration harness), the \emph{observer} (AgentTrace), and the \emph{presentation} (the React application).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig01_architecture.pdf}
+\caption{Overall architecture of \sys. The harness (centre) performs the diagnosis; AgentTrace records it through hooks without changing agent decisions; the frontend reads diagnoses through \code{/query} and traces through the read-only \code{/traces/*} API. The LLM is optional.}
+\label{fig:arch}
+\end{figure}
+
+\textit{1) Frontend.} A single-page React~18 application built with Vite~\cite{reactdocs,vitedocs} and styled with Tailwind CSS~\cite{tailwinddocs} provides the views described in Section~\ref{sec:ui}. A \code{DiagnosticsContext} holds backend health, the selected knowledge base and the list of runs, which it caches in \code{localStorage}; \code{services/api.js} wraps all HTTP calls in an axios client.
+
+\textit{2) Backend.} A FastAPI application~\cite{fastapi} (\code{main.py}) exposes the diagnostic endpoints and mounts routers for traces (\code{services/trace\_api.py}), experiments, reviews and trace insights. \code{services/runtime.py} builds the shared runtime at startup: it loads the CSV knowledge bases into partitions, loads or rebuilds the FAISS indexes, and instantiates the orchestrator. The same runtime object is used by the API, the benchmark and the tests, so all three exercise identical code.
+
+\textit{3) API communication.} \code{POST /query} accepts \code{question}, \code{dataset\_type} (\code{afrb}, \code{failure\_iq}, \code{hydraulic}), \code{data\_mode} (\code{real}, \code{synthetic}, \code{combined}) and \code{top\_k}, and returns the final diagnosis, confidence, review decision and the complete harness state (evidence, hypotheses, agent reports, feedback loop, confidence factors, gate criteria, claim validation, timeline and the \code{trace\_id}). Trace endpoints are read-only and computed from persisted rows, so they behave identically after a restart.
+
+\textit{4) Orchestration.} \code{agents/orchestrator.py} drives the pipeline of Fig.~\ref{fig:workflow} over a run-level \code{DiagnosticState}, the single context buffer shared by all agents (there is no long-term agent memory). Algorithm~\ref{alg:pipeline} summarises the control flow; the remaining subsections of this paper expand each stage.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.85\columnwidth]{fig02_workflow.pdf}
+\caption{End-to-end diagnostic workflow, from query to review decision. Diamonds are deterministic decisions of the harness; the feedback loop and the escalation council are bounded.}
+\label{fig:workflow}
+\end{figure}
+
+\begin{algorithm}[t]
+\caption{Diagnostic orchestration (\code{run\_harness})}\label{alg:pipeline}
+\small
+\begin{algorithmic}[1]
+\Require query $q$, dataset $D$, mode $m$, $k$
+\Ensure diagnosis, confidence $C$, decision $g$, trace $T$
+\State $T\gets$ \Call{StartTrace}{$q,D,m$}; $S\gets$ new \code{DiagnosticState}
+\State $S.\mathit{profile}\gets$ \Call{PrepareQuery}{$q$}
+\State $S.\mathit{evidence}\gets$ \Call{MultiStageRetrieve}{$S.\mathit{profile}, m, k$}
+\State $S.\mathit{hyp}\gets$ \Call{ScoreHypotheses}{$S$} \Comment{signature fit + kNN vote}
+\State \textbf{parallel} DE, PR, RT $\gets$ private drafts
+\State \Call{CollaborativeCouncil}{$S$} \Comment{share, critique, update; joint ranking}
+\State \Call{Verify}{$S$}; claim-check exchange
+\For{$r=1$ \textbf{to} $R_{\max}+1$}
+  \State $\Delta\gets$ \Call{EvidenceCheck}{$S$} $\setminus$ handled
+  \If{$\Delta=\emptyset$ \textbf{or} $r>R_{\max}$} \textbf{break} \EndIf
+  \For{$\delta\in\Delta$} \Call{TargetedAction}{$\delta$} \EndFor
+  \State re-score; re-run only agents named by $\Delta$; council re-sync; \Call{Verify}{$S$}
+\EndFor
+\State \Call{Ambiguity}{$S$} \Comment{factors, $C_{\mathrm{ev}}$, council blend}
+\If{\Call{ShouldConvene}{$S$}} \Call{EscalationCouncil}{$S$, $\le 2$ rounds} \EndIf
+\State \Call{FinalCoordinator}{$S$}; \Call{ValidateClaims}{$S$}
+\State $g\gets$ \Call{ReviewGate}{$S$}; \Call{CompleteTrace}{$T,S$}
+\end{algorithmic}
+\end{algorithm}
+
+\textit{5) Retrieval and evidence.} The retriever (Section~\ref{sec:rag}) turns retrieved records into evidence objects \code{EV-001}, \code{EV-002}, \dots; values computed by the harness (margins, precedent shares, thresholds) become derived values \code{D-001}, \dots. Agents and messages reference only these identifiers.
+
+\textit{6) Agent collaboration.} Three first-pass agents write private drafts in parallel, then all six agents form a council that communicates only through typed messages on a shared board (Section~\ref{sec:agents}).
+
+\textit{7) Verification and feedback.} The Verification Analyst checks the joint ranking against evidence; an evidence check maps its output to deficiencies, each triggering one targeted retrieval action and a re-run of only the affected agent, for at most \code{MAX\_FEEDBACK\_ROUNDS}~=~2 rounds.
+
+\textit{8) Confidence.} The Ambiguity Detection agent computes confidence as a weighted geometric combination of seven factors (Section~\ref{sec:verif}).
+
+\textit{9) Human-review gate.} The Human Review Coordinator composes the claim-validated answer and applies eight explicit criteria.
+
+\textit{10) Observability.} Every step above is recorded by AgentTrace into SQLite~\cite{sqlitedocs} (Section~\ref{sec:trace}).
+
+\textit{11) Data and evaluation.} Four knowledge bases are loaded as partitions with their own indexes, reference statistics and label signatures; the benchmark (\code{evaluation/benchmark.py}) drives the same runtime over a held-out case file and scores responses with system-agnostic metrics (Section~\ref{sec:data}).
+
+%=====================================================================
+\section{Multi-Agent Diagnostic Architecture}\label{sec:agents}
+%=====================================================================
+All six agents derive from \code{BaseAgent} and implement \code{analyze(state, ctx)}. Each has a \emph{deterministic core} that always runs and emits only cited statements. When an LLM is configured, five agents (all but Rapid Triage) additionally send a compact structured prompt containing evidence identifiers, derived facts and the list of allowed labels, under explicit rules (cite at least one EV/D identifier per statement; never state a value absent from the inputs; respond with one JSON object). The LLM's answer is merged only after every identifier, label and number in it has been validated; otherwise the deterministic report is kept. Table~\ref{tab:agents} summarises the agents; persona names are part of the implementation and are used in the UI.
+
+\begin{table*}[t]
+\centering
+\caption{The six agents as implemented (\code{backend/agents/}). $\alpha$ is the openness used in collaborative pooling.}
+\label{tab:agents}
+\footnotesize
+\begin{tabular}{@{}L{2.75cm}L{2.9cm}L{5.1cm}L{3.8cm}L{1.3cm}@{}}
+\toprule
+Agent (file, persona) & Input from shared state & Processing method & Output (\code{AgentReport}) & $\alpha$\\
+\midrule
+Diagnostic Expert (\code{diagnostic\_expert.py}, Dr.~E.~Vasquez) & hypothesis scores, evidence, label signatures & $\ge$2 competing hypotheses with supporting/contradicting/missing evidence; on conflict, pass~2 re-scores the two leaders on discriminating channels & ranked hypotheses with cited statements; discriminating-channel test in council & 0.50\\
+Pattern Recognition (\code{pattern\_recognition.py}, Dr.~A.~Patel) & numeric neighbours, historical label support, reference bands & label distribution of nearest cases; anomalous channels; best-match distance; abstains with ``No strong historical match found'' beyond the calibrated threshold & precedent shares, anomalous channels; focused precedent in council & 0.35\\
+Rapid Triage (\code{aggressive\_decision.py}, Cdr.~M.~Chen) & query readings only & explicit rules: consistency R-C1--R-C3, band rule R-B1, signature-direction rule R-SIG; severity triage; never calls an LLM, never re-run & \code{rapid\_signal}, severity, rule hits & 0.25 (0 if a rule fires)\\
+Verification Analyst (\code{verification\_analyst.py}, P.~Raman) & the three reports, evidence, scores & per candidate: support, contradiction, missing evidence, best alternative; unsupported agent claims; irrelevant records; flags ``agreement without evidence''; verdict follows evidence scores, not votes & verified label, margin (\code{D}-value), disagreement flags; \code{VERIFICATION\_RESULT}s & 0.20\\
+Ambiguity Detection (\code{ambiguity\_detection.py}, Dr.~S.~Nakamura) & verification output, retrieval statistics & flags: insufficient/conflicting evidence, low-quality data, weak retrieval, multiple plausible diagnoses, missing sensors, unsupported claims, synthetic reliance; computes confidence & flags, confidence breakdown, separating questions & ---\\
+Human Review Coord. (\code{human\_review\_coordinator.py}, Dir.~S.~Mitchell) & everything above & composes final answer only from verified state; claim validation; applies gate G1--G8; moderates and closes the council & final answer, citations, gate result, \code{SYNTHESIS} & ---\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\textit{Independent drafts versus collaboration.} With \code{COLLAB\_MODE=off} the three first-pass agents work independently and hand their verdicts to Verification. In the default mode each first writes a one-step \emph{private draft}, which is preserved because agents that start from each other's views agree for the wrong reason (herding); if the drafts disagree, Verification flags the case as contested even when the council has converged, so the feedback loop still searches for evidence. The council then proceeds as shown in Fig.~\ref{fig:council}:
+
+\begin{enumerate}
+\item \emph{Open}: the Coordinator posts a \code{QUESTION} listing the candidate hypotheses.
+\item \emph{Share}: Diagnostic Expert, Pattern Recognition and Rapid Triage post a \code{FINDING} with a full position---a distribution over every candidate computed by their own method; Verification posts an \code{EVIDENCE\_SHARE} with its evidence-balance position.
+\item \emph{Separate}: if the two leading candidates are within 0.15, Ambiguity Detection asks what separates them; the Expert answers with a discriminating-channel test and Pattern Recognition with precedent.
+\item \emph{Critique}: each participant reads the others' positions and posts a \code{CHALLENGE} or \code{COUNTER\_ARGUMENT} against any leading label to which its own method assigns less than 60\% of its own leader's support (once per pair).
+\item \emph{Update}: each participant reads its inbox and revises by log-linear pooling (Eq.~\ref{eq:pool}), answers critiques (\code{RESPONSE}, \code{CONCESSION}) and posts \code{POSITION\_UPDATE} or \code{HOLD}.
+\item \emph{Repeat} critique and update until all leaders agree and no belief moves by more than 0.02, or \code{COLLAB\_MAX\_ROUNDS}~=~3.
+\item \emph{Joint finding}: the Coordinator posts a \code{SYNTHESIS} with the joint ranking (Eq.~\ref{eq:joint}), council confidence and dissent.
+\end{enumerate}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig03_agents.pdf}
+\caption{Six-agent collaboration. Agents communicate only through typed messages on a shared board; labels show representative message types. $\alpha$ is each persona's openness to peers' positions.}
+\label{fig:council}
+\end{figure}
+
+Let $o_a$ be agent $a$'s own-method distribution over candidates $\mathcal{L}$, $P_a$ the set of positions of non-abstaining peers it read, $\alpha_a$ its openness and $\varepsilon=0.02$ a floor that prevents any method from vetoing a label outright. The update implemented in \code{harness/collaboration.py::pool} is
+\begin{equation}
+\begin{split}
+\log p_a(\ell)={}&(1-\alpha_a)\log\big(o_a(\ell)+\varepsilon\big)\\
+&+\frac{\alpha_a}{|P_a|}\sum_{b\in P_a}\log\big(p_b(\ell)+\varepsilon\big)-\log Z_a,
+\end{split}
+\label{eq:pool}
+\end{equation}
+with $Z_a$ the normaliser over $\mathcal{L}$:
+a log-linear (geometric) opinion pool~\cite{genest1986pooling}. Within a step every agent decides from the board as it stood when the step began, so speaking order cannot change the outcome. The joint ranking over the active participants $A$ is the normalised geometric mean
+\begin{equation}
+J(\ell)\propto \exp\!\Big[\tfrac{1}{|A|}\sum_{a\in A}\log\big(p_a(\ell)+\varepsilon\big)\Big],
+\label{eq:joint}
+\end{equation}
+and the council confidence is the mean belief of active participants in the joint leader, $c=\frac{1}{|A|}\sum_{a\in A}p_a(\ell^\ast)$. The joint ranking reshapes the hypothesis scores that Verification checks:
+\begin{equation}
+s'_\ell=(1-w)\,s_\ell+w\,M\,\frac{J(\ell)}{\sum_{j}J(j)},\qquad w=0.5,
+\label{eq:blend}
+\end{equation}
+where $M$ is the score mass of the candidates in the council. Every blend is recorded with before/after values, and the evidence thresholds, the gate margin and evidence confidence read the scores with the council's adjustment removed, so agreement cannot make weak evidence look sufficient.
+
+\textit{Escalation council.} After the feedback loop, a second, older council mechanism (\code{harness/council.py}) convenes on hard cases: provisional confidence below 0.65, runner-up within 0.15, or disagreeing first-pass agents. Ambiguity opens an agenda of questions, Verification challenges agents whose finding is not the best-supported, the Expert answers with a signature test and Pattern Recognition with a focused precedent check on the same channels, Rapid Triage concedes or holds by its rules, and the Coordinator closes with the open items for a person. A contested pair is re-weighted only when the two independent checks agree, at 25\% strength, for at most two rounds.
+
+\textit{Message types.} Sixteen types are defined: \code{QUESTION}, \code{FINDING}, \code{EVIDENCE\_SHARE}, \code{EVIDENCE\_REQUEST}, \code{CHALLENGE}, \code{RESPONSE}, \code{COUNTER\_ARGUMENT}, \code{CONCESSION}, \code{HOLD}, \code{POSITION\_UPDATE}, \code{UNCERTAINTY\_FLAG}, \code{RISK\_FLAG}, \code{VERIFICATION\_REQUEST}, \code{VERIFICATION\_RESULT}, \code{HUMAN\_INPUT\_REQUEST} and \code{SYNTHESIS}. A message carries evidence identifiers and a structured payload; free text alone never changes a score.
+
+\textit{LLM voicing.} With an LLM configured, each council message is reworded by \code{COUNCIL\_LLM\_MODEL} (default \code{gpt-4.1}) in the agent's persona. Positions and numbers still come from the methods; the voiced text is rejected, and the method text kept, if it drops the leading label, cites an identifier not in the facts, states a number the facts do not contain, or fails the claim validator. Each message records whether it was voiced and keeps the original method text.
+
+%=====================================================================
+\section{Retrieval-Augmented Generation and Evidence Grounding}\label{sec:rag}
+%=====================================================================
+Fig.~\ref{fig:rag} shows the retrieval pipeline of \code{harness/retrieval.py}.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{fig04_rag.pdf}
+\caption{Multi-stage RAG pipeline. Four passes generate and score candidates over the partitions selected by the dataset mode; weighted fusion and diversification produce identified evidence objects with provenance. The no-match test and targeted re-retrieval feed the verification loop.}
+\label{fig:rag}
+\end{figure*}
+
+\textit{Query preparation.} \code{harness/query\_prep.py} extracts a \code{QueryProfile} with regular expressions: numeric readings per channel, channels the user explicitly reports as missing, qualitative directions (``elevated vibration''), equipment type and mentioned failure modes. A channel appears in the profile only if the user stated a number for it. Units are converted explicitly (bar$\to$PSI $\times 14.5038$, $^\circ$F$\to^\circ$C); vibration stated in mm/s is refused for the AFRB knowledge base, whose vibration channel is a normalised 0--1 index.
+
+\textit{Embeddings and FAISS indexing.} Each record is rendered to canonical text and embedded with \code{all-MiniLM-L6-v2}~\cite{wang2020minilm,sbertdocs} via sentence-transformers~\cite{reimers2019sbert}; vectors are stored in exact \code{IndexFlatL2} FAISS indexes~\cite{johnson2021faiss}: \code{afrb} (50,000 vectors), \code{afrb\_synthetic} (6,350), \code{failure\_iq} (5,629) and \code{hydraulic} (2,205). Each index stores the identity of the embedder that built it; if the runtime embedder differs (e.g., the labelled hashing fallback used when the model cannot be downloaded), the semantic stage is skipped for that index rather than returning meaningless neighbours. Provenance columns are never embedded; embedded text ends with ``Source Type: SYNTHETIC'' for synthetic rows.
+
+\textit{Pass 1: semantic retrieval.} For unit-norm vectors, $\lVert\mathbf{e}_q-\mathbf{e}_r\rVert_2^2=2-2\cos(\mathbf{e}_q,\mathbf{e}_r)$, so the semantic score is $\sigma_{\mathrm{sem}}=\max(0,1-d^2/2)$ over the top $k_{\mathrm{sem}}=40$ neighbours per partition.
+
+\textit{Pass 2: metadata retrieval.} Each candidate receives a metadata score (1.0 for matching equipment type, 0.2 otherwise, +0.2 if its label was mentioned). For the text-only FailureSensorIQ base, a metadata pass filters records by equipment and mentioned terms and scores them by reconstructing their stored FAISS vectors.
+
+\textit{Pass 3: numeric retrieval.} Readings are standardised with robust statistics of the reference population, $z_s=(x_s-\tilde{x}_s)/(\mathrm{IQR}_s/1.349)$. Channel weights are learned from data as the share of variance explained by the failure label, $w_s=\max(0.03,\eta^2_s)$, which down-weights label-independent channels such as RPM. For query $q$ and record $r$ compared on the channels $S$ present in both,
+\begin{equation}
+d(q,r)=\sqrt{\frac{\sum_{s\in S}w_s\,(z_{q,s}-z_{r,s})^2}{\sum_{s\in S}w_s}},\quad \kappa=\frac{\sum_{s\in S}w_s}{\sum_{s\in Q}w_s},
+\label{eq:dist}
+\end{equation}
+where $Q$ is the set of reported channels and $\kappa$ the weighted coverage. Missing channels are skipped, never imputed, and penalised: $d_{\mathrm{eff}}=d+1.5(1-\kappa)$ and $\sigma_{\mathrm{num}}=\sqrt{\kappa}/(1+d_{\mathrm{eff}})$, over $k_{\mathrm{num}}=60$ candidates. Qualitative-only queries use direction matching on $z$-scores instead.
+
+\textit{Pass 4: historical retrieval.} Among the $n=25$ nearest numeric neighbours with distances $d_i$, a Gaussian-kernel vote gives each label's support
+\begin{equation}
+h(\ell)=\frac{\sum_{i:y_i=\ell}\omega_i}{\sum_i\omega_i},\quad \omega_i=e^{-\frac12(d_i/b)^2}\max(\kappa_i,0.2)\,\gamma_i,
+\label{eq:hist}
+\end{equation}
+with bandwidth $b=\max(\mathrm{median}_i d_i,0.15)$ and $\gamma_i=0.8$ for synthetic neighbours in combined mode (1 otherwise), so synthetic cases cannot out-vote equally close real cases. A case has \emph{no strong historical match} when the best distance exceeds $1.25\times$ the 99.5th percentile of nearest-neighbour distances measured on 300 sampled records of the knowledge base.
+
+\textit{Reranking.} Candidate scores are fused as $F=\sum_m\lambda_m\sigma_m$ with $\lambda=(0.50,0.20,0.15,0.15)$ for (numeric, semantic, historical, metadata) when numbers are present, (0.45, 0.35, 0.20) for (semantic, qualitative, metadata) for directional queries, and (0.6, 0.4) for (semantic, metadata) for text. The bundle takes the top $k-2$ by $F$, then ensures that the two best-supported historical labels are both represented so Verification can contrast them, and fills to $k$ (default 8).
+
+\textit{Hypothesis scoring.} \code{harness/analysis.py} scores each label $\ell$ with a signature fit $\phi_\ell=\exp\!\big(-\frac12\sum_s w_s((x_s-m_{\ell,s})/\sigma_{\ell,s})^2/\sum_s w_s\big)$ against the label's per-channel median $m_{\ell,s}$ and robust spread, and combines it with the historical vote:
+\begin{equation}
+\hat{s}_\ell\propto\big(0.6\,h(\ell)+0.4\,\phi_\ell/\textstyle\sum_j\phi_j\big)\cdot\lambda_\ell(e),
+\label{eq:hyp}
+\end{equation}
+where $\lambda_\ell(e)=P(\ell\mid e)/P(\ell)$ is a Laplace-smoothed equipment lift clipped to $[0.25,3]$ (flat when labels are independent of equipment, as in the real AFRB data).
+
+\textit{Evidence objects and provenance.} Every bundle member becomes an \code{Evidence} object with identifier, dataset, record identifier, \code{source\_type} (\code{real}/\code{synthetic}), fused score, dominant method, per-method scores, label, content, selection reason, retrieval round and the agents that used it. Partitions are selected by data mode: \code{real} uses only the real partition, \code{synthetic} only the synthetic one, and \code{combined} both; the UI shows the \REAL/\SYN{} composition of every answer. In combined mode, if more than 70\% of the supporting evidence is synthetic, confidence is multiplied by 0.9; synthetic data can lower but never raise confidence.
+
+\textit{Targeted retrieval.} When verification reports a deficiency, the harness re-retrieves with a label filter for the two leaders, a wider historical neighbourhood (60), an expanded candidate pool or an equipment filter (Table~\ref{tab:def}), appends the new evidence with its round number, re-scores, and re-runs only the affected agent.
+
+%=====================================================================
+\section{Verification, Confidence, and Human Oversight}\label{sec:verif}
+%=====================================================================
+\textit{Adversarial verification.} For each candidate, the Verification Analyst lists what supports it, what contradicts it, what is missing and which alternative explains the same evidence; it counts unsupported claims made by the first-pass agents and flags irrelevant records. Its verdict follows the evidence scores; if all first-pass agents agree on a weakly supported label, it reports ``agreement without evidence''. In the collaborative mode, each first-pass agent then sends a \code{VERIFICATION\_REQUEST} for the claims behind its finding and receives a claim-by-claim \code{VERIFICATION\_RESULT}, qualifying or withdrawing claims that fail.
+
+\textit{Evidence check and feedback.} \code{\_evidence\_check} maps verification output to the deficiencies of Table~\ref{tab:def}. Each deficiency is acted on at most once, at most two rounds are run, and what remains goes to the Ambiguity agent. Verification always re-runs after a round.
+
+\begin{table}[t]
+\centering
+\caption{Deficiencies and targeted actions (\code{agents/orchestrator.py}).}
+\label{tab:def}
+\footnotesize
+\begin{tabular}{@{}L{3.5cm}L{2.75cm}L{1.3cm}@{}}
+\toprule
+Deficiency (trigger) & Action & Re-run\\
+\midrule
+\texttt{\scriptsize NO\_\allowbreak HISTORICAL\_\allowbreak MATCH} & expanded historical search & Pattern\\
+\texttt{\scriptsize HISTORICAL\_\allowbreak EVIDENCE\_\allowbreak WEAK} (support $<0.40$) & wider historical retrieval (60) & Pattern\\
+\texttt{\scriptsize CONFLICTING\_\allowbreak HYPOTHESES} (margin $<0.15$ or drafts disagree) & label-filtered retrieval for the two leaders & Expert (pass 2)\\
+\texttt{\scriptsize WEAK\_\allowbreak RETRIEVAL} (mean top-5 $F<0.30$) & expanded pool + rerank & Pattern\\
+\texttt{\scriptsize METADATA\_\allowbreak EVIDENCE\_\allowbreak MISSING} ($<2$ same-equipment records) & equipment-filtered retrieval & Pattern\\
+\texttt{\scriptsize UNSUPPORTED\_\allowbreak CLAIMS} & strip claims & none\\
+\texttt{\scriptsize SENSOR\_\allowbreak EVIDENCE\_\allowbreak MISSING} & recorded only & none\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{Claim validation.} \code{harness/claims.py} (Fig.~\ref{fig:verif}) extracts every number with a physical unit and maps it to a sensor by unit and nearby keyword, so a ``temperature 67\,$^\circ$C'' claim is not supported by a record whose \emph{pressure} is 67. Each number, each \code{EV}/\code{D} reference and each failure-mode name is classified as SUPPORTED (present in the query or a retrieved record), DERIVED (a harness value or a declared rule threshold) or UNSUPPORTED. Unsupported sentences are removed from lists or replaced by ``[unverified statement removed]'' in prose; invalid identifiers and unknown labels are rejected. The validator runs on agent outputs, voiced council messages and the final answer.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig05_verification.pdf}
+\caption{Evidence-grounding and verification workflow: deterministic claim classification (left) and adversarial verification producing deficiencies for the feedback loop (right).}
+\label{fig:verif}
+\end{figure}
+
+\textit{Confidence computation.} \code{harness/confidence.py} computes seven factors $f_i\in(0,1]$, where 1 means ``no reason for doubt'' and $\mathrm{clip}$ bounds a value to $[\cdot,1]$ with the stated floor. With $s_1,s_2$ the evidence scores of the leading and runner-up hypotheses:
+\begin{align}
+f_{\mathrm{ev}}&=\mathrm{clip}_{0.05}(s_1/0.85),\nonumber\\
+f_{\mathrm{sep}}&=\mathrm{clip}_{0.1}\big((s_1-s_2)/0.30\big),\nonumber\\
+f_{\mathrm{hist}}&=\mathrm{clip}_{0.05}\big(\rho\,(0.5+0.5v)\big),\nonumber\\
+\rho&=\mathrm{clip}_{0.05}\big(1-\max(d^\ast-\bar d,0)/(d_{\mathrm{nm}}-\bar d)\big),\nonumber\\
+f_{\mathrm{comp}}&=\mathrm{clip}_{0.3}(0.3+0.7\,k/K),\nonumber\\
+f_{\mathrm{con}}&=\mathrm{clip}_{0.2}(1-0.15\,n_c-0.35\,n_v),\nonumber\\
+f_{\mathrm{ret}}&=\mathrm{clip}_{0.1}(\bar F_5/0.55),\nonumber\\
+f_{\mathrm{agr}}&=\begin{cases}0.8+0.2\,a & \text{if } f_{\mathrm{ev}}\ge 0.6,\\ 0.8 & \text{otherwise,}\end{cases}\nonumber
+\end{align}
+where $d^\ast$, $\bar d$ and $d_{\mathrm{nm}}$ are the best, typical (median) and no-match nearest-neighbour distances, $v$ the share of nearest cases with the leading label, $k/K$ the fraction of the leading label's signature channels that were reported, $n_c$ and $n_v$ the numbers of contradicting signals and consistency-rule violations, $\bar F_5$ the mean fused score of the top five evidence records and $a$ the fraction of first-pass agents agreeing with the verified label. Special cases are implemented for queries without numbers ($f_{\mathrm{hist}}=0.5$, $f_{\mathrm{comp}}=0.3$) and labels without distinctive channels ($f_{\mathrm{comp}}=0.8$). The evidence confidence is
+\begin{equation}
+C_{\mathrm{ev}}=\min\Big(0.95,\ \pi\prod_i f_i^{\,w_i/2}\Big),
+\label{eq:conf}
+\end{equation}
+with weights $w=1$ for the first five factors and $0.5$ for retrieval quality and agreement, and $\pi=0.9$ when more than 70\% of supporting evidence is synthetic in combined mode ($\pi=1$ otherwise). The 0.95 ceiling encodes that a remote, data-only diagnosis is never certain. The council confidence $c$ is then blended but capped:
+\begin{equation}
+C=\min\big(C_{\mathrm{ev}},\ (1-\beta)C_{\mathrm{ev}}+\beta c\big),\qquad \beta=0.5.
+\label{eq:final}
+\end{equation}
+
+\textit{Why agreement is insufficient.} Three mechanisms keep agreement from substituting for evidence: $f_{\mathrm{agr}}$ is fixed at 0.8 unless $f_{\mathrm{ev}}\ge0.6$ (so agreeing on weak evidence earns nothing); its weight is half that of the evidence factors; and Eq.~(\ref{eq:final}) lets the council lower confidence when it remains split but never lift it above $C_{\mathrm{ev}}$. A unit test asserts that agreement cannot raise confidence on weak evidence. These formulas are engineering heuristics with hand-set constants; they are not calibrated probabilities~\cite{guo2017calibration} (Section~\ref{sec:limits}).
+
+\textit{Ambiguity detection.} The Ambiguity agent emits flags for insufficient evidence, conflicting evidence, low-quality or inconsistent data, weak retrieval, multiple plausible diagnoses, missing sensors, unsupported claims and synthetic reliance, and broadcasts them as \code{UNCERTAINTY\_FLAG} messages.
+
+\textit{Review gate.} \code{harness/review\_gate.py} returns \code{AUTO\_RESOLVE} only if every criterion passes; otherwise it returns \code{REQUIRES\_HUMAN\_REVIEW} with the failed criteria as reasons (Fig.~\ref{fig:conf}): G1 $C\ge0.65$; G2 margin to runner-up $\ge0.15$; G3 no sensor consistency-rule violation; G4 a strong historical match exists; G5 no signature channel of the diagnosis is missing; G6 the query contains numeric readings; G7 the final label and all final claims are evidence-backed and evidence is sufficient; G8 a \code{CRITICAL} severity requires $C\ge0.80$. (The G8 description in the code mentions HIGH/CRITICAL, but only \code{CRITICAL} is tested.) FailureSensorIQ answers are relevance rankings, not telemetry diagnoses, and always go to review.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig06_confidence.pdf}
+\caption{Confidence calculation and human-review decision flow. Agreement contributes only when evidence quality is high, the council can only lower confidence, and any failed gate criterion escalates the case.}
+\label{fig:conf}
+\end{figure}
+
+%=====================================================================
+\section{AgentTrace: Observability and Traceability}\label{sec:trace}
+%=====================================================================
+AgentTrace (\code{backend/harness/agent\_trace/}) records each diagnosis as a trace. Its guiding rule, adapted from the IBM\_Project2 semantic layer~\cite{ibmproject2}, is to record only \emph{observable} facts---inputs, outputs, messages, tool calls, evidence references, decisions---to keep raw records separate from derived views, and to mark anything the system cannot establish as \code{UNKNOWN} or \code{NOT\_APPLICABLE} rather than guess. AgentTrace does not record, and cannot record, private chain-of-thought: for an LLM call it stores the exact rendered prompt and the raw response text returned by the provider, which are observable artefacts; for deterministic agents it stores inputs, outputs and the statements they emitted. Fig.~\ref{fig:tracearch} shows the architecture.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{fig07_agenttrace.pdf}
+\caption{AgentTrace observability architecture. Observation points report to a per-run recorder that writes through to an append-only SQLite store; reader and analyzer derive views served by the read-only API and the Trace explorer.}
+\label{fig:tracearch}
+\end{figure*}
+
+\textit{Identifiers and recorder.} Each run receives a \code{trace\_id} of the form \code{TR-<timestamp>-<8 hex>} linked to the harness \code{run\_id} and, when stored, to an analysis record. \code{trace\_manager.TraceRecorder} is created per run; it assigns a monotonically increasing sequence number \code{seq} that totally orders everything recorded in the trace, tracks the current agent execution in a Python \code{ContextVar} so that LLM calls made concurrently under \code{asyncio.gather} are attributed to the right agent, and catches its own errors (counted in \code{write\_errors}) so that tracing can never break a diagnosis.
+
+\textit{Hooks.} \code{DiagnosticState.post()}, \code{inbox()}, \code{inbox\_all()} and \code{read\_board()} report to the recorder; the orchestrator wraps every \code{analyze}, \code{deliberate}, collaboration and verification-exchange step as an \emph{execution}; \code{llm\_client.generate\_json} reports the rendered prompt and response of every model call; retrieval, scoring, confidence and gate steps emit events.
+
+\textit{Persistence.} \code{trace\_repository.TraceWriter} writes through to SQLite (schema \code{ida.agenttrace/1.1}) in ten tables (Table~\ref{tab:tables}). Events are append-only, keyed by (\code{trace\_id}, \code{seq}); a \code{UNIQUE(trace\_id, dedup\_key)} constraint makes repeated observations no-ops. Each run uses its own recorder, sequence counter and SQLite connection, so concurrent runs do not interleave; per-run retrieval options were moved from the shared orchestrator onto the run for the same reason. A failing agent becomes a \code{FAILED} execution with an \code{AGENT\_FAILED} event and the trace completes as \code{COMPLETED\_WITH\_ERRORS}; an exception that aborts the pipeline marks the trace \code{FAILED}, and everything recorded before it is already committed.
+
+\begin{table}[t]
+\centering
+\caption{AgentTrace tables and their row counts in the repository's committed trace store (73 traces).}
+\label{tab:tables}
+\footnotesize
+\begin{tabular}{@{}L{3.3cm}L{3.75cm}r@{}}
+\toprule
+Table & Content & Rows\\
+\midrule
+\texttt{\scriptsize agent\_traces} & run record, config, code version, status, final label/confidence/decision & 73\\
+\texttt{\scriptsize trace\_events} & append-only raw events & 27{,}012\\
+\texttt{\scriptsize trace\_messages} & typed agent messages & 2{,}524\\
+\texttt{\scriptsize trace\_message\_deliveries} & observed reads of messages & 12{,}302\\
+\texttt{\scriptsize trace\_agent\_executions} & executions with input summary, rendered input, output, claims & 3{,}943\\
+\texttt{\scriptsize trace\_evidence} & EV/D items with full content and SHA-256 & 1{,}739\\
+\texttt{\scriptsize trace\_evidence\_links} & evidence relations (Table~\ref{tab:levels}) & 71{,}240\\
+\texttt{\scriptsize trace\_hypothesis\_states} & per-agent hypothesis transitions & 1{,}768\\
+\texttt{\scriptsize trace\_llm\_calls} & raw response, tokens, model, metadata & 1{,}495\\
+\texttt{\scriptsize trace\_score\_changes} & scores immediately before/after each operation & 209\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{Agent-to-agent communication and deliveries.} Every message is stored with sender execution, addressees, type, evidence and hypothesis identifiers, parent and response-to links, and challenge/resolution status. ``Addressed to'' is separate from ``read by'': a delivery row exists only when the recipient's code read the message (\code{inbox\_read}, \code{board\_read}) or the message identifier occurred in its rendered prompt (\code{rendered\_prompt}). Unread messages are therefore visible as such.
+
+\textit{Evidence provenance.} Table~\ref{tab:levels} lists the evidence levels AgentTrace keeps distinct. ``Delivered (prompt)'' can be recorded as FALSE only because the complete prompt was captured; for deterministic executions it is \code{NOT\_APPLICABLE}. Unknown evidence identifiers in a message are kept as written and flagged, never turned into evidence records.
+
+\begin{table}[t]
+\centering
+\caption{Evidence levels distinguished by AgentTrace.}
+\label{tab:levels}
+\footnotesize
+\begin{tabular}{@{}L{1.9cm}L{6.3cm}@{}}
+\toprule
+Level & Recorded as\\
+\midrule
+Retrieved & in this run's bundle; \code{RETRIEVED} link, \code{EVIDENCE\_RETRIEVED} event\\
+Delivered (state) & in the state handed to the agent; \code{IN\_AGENT\_INPUT}\\
+Delivered (prompt) & identifier occurs in the exact text sent to the model; \code{IN\_RENDERED\_INPUT} (TRUE/FALSE)\\
+Referenced & \code{CITED\_BY\_AGENT}, \code{CITED\_BY\_CLAIM}, \code{CITED\_IN\_MESSAGE}\\
+Asserted & claim made by an agent (stable claim ID)\\
+Verified & \code{VERIFIED} link: SUPPORTED / DERIVED / UNSUPPORTED / UNCHECKABLE\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{Hypothesis evolution and score changes.} Each agent's hypothesis passes through states PROPOSED, RETAINED, CHALLENGED, QUALIFIED, MODIFIED, REJECTED, UNRESOLVED and FINAL, each linked to the message or execution that caused it. Every operation that changes hypothesis scores or confidence---\code{initial\_scoring}, \code{council\_blend}, \code{council\_blend\_reverted}, \code{conflict\_rescore}, \code{targeted\_evidence\_rescore}, \code{council\_pair\_rescore}, \code{council\_confidence\_blend}---stores the values immediately before and after, per-label deltas, ranks, the top label before and after, and the operation's parameters and formula. Consecutive rows chain exactly (each ``after'' equals the next ``before''), which the tests check, so no score change goes unrecorded.
+
+\textit{Reproducibility metadata.} Every trace stores \code{code\_version} $=$ \code{<commit7>[-dirty]+src.<12-hex SHA-256 of the backend Python sources>} and a JSON record with branch, \code{git describe}, uncommitted files, schema and Python version. The source hash identifies the exact code even for runs on uncommitted edits. LLM calls store request parameters, token usage, finish reason and provider response metadata, but never headers or keys; \code{AGENT\_TRACE\_STORE\_PROMPTS=0} keeps only hashes and lengths of prompts.
+
+\textit{Derived views, API and export.} \code{trace\_analyzer.py} derives the communication graph (edge weights, addressed versus delivered), contiguous timeline segments by phase, disagreements with their replies, evidence flow per item, per-agent histories and a summary. The API serves these under \code{/traces/\{id\}} (summary, events, messages, agents, timeline, graph, evidence, hypotheses, LLM calls, scores); malformed identifiers return 422 and unknown ones 404. Traces can be exported as complete JSON, a Markdown transcript, or CSV tables (messages, events, executions, evidence, LLM calls, scores), individually, as a zip archive, or with \code{scripts/export\_traces.py} while the backend is stopped.
+
+\textit{Example lifecycle.} Fig.~\ref{fig:lifecycle} plots every event of a persisted trace from the committed store (\code{TR-20261215153256-f4e7dfd1}; AFRB, combined data, GPT-4o with GPT-4.1 voicing). The query reported seven readings of a CNC machining spindle. After query preparation and retrieval (seq 1--13, initial scoring at seq 13), the three first-pass agents drafted in parallel, each making LLM calls. The Coordinator opened the council (M-001); Expert, Pattern Recognition and Rapid Triage shared findings and Verification an evidence share (M-002--M-005), all favouring Rotor Imbalance (66\%, 74\%, 40\%, 66\%); after one update round (M-006--M-009) and a round of \code{HOLD}s (M-010--M-013) the council converged and the Coordinator posted the joint finding (M-014). Three verification requests received claim-by-claim results, all SUPPORTED (M-015--M-020). The evidence check found no deficiency, the escalation council was skipped, and the final synthesis (M-021) reported Rotor Imbalance with confidence 0.70, \code{AUTO\_RESOLVE}. The trace contains 21 messages, 220 events, 19 model calls (19,277 tokens) and three score changes, and took 31.6~s. Each of these facts can be inspected in the Trace explorer (Fig.~\ref{fig:ss-trace}).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig08_trace_lifecycle.pdf}
+\caption{AgentTrace execution lifecycle of a real persisted run. Each mark is a recorded event placed at its sequence number in the lane of the actor that produced it; shading marks pipeline stages. Message reads appear as separate delivery events after each send.}
+\label{fig:lifecycle}
+\end{figure*}
+
+\textit{Operational statistics.} The committed store contains 73 traces produced with OpenAI models (60 AFRB combined, 9 FailureSensorIQ, 4 hydraulic); 34 auto-resolved and 39 were sent to review. Traces average 34.6 messages and 370 events and took 58.3~s on average (11.5--165.8~s), dominated by model latency: the store holds 1,150 \code{gpt-4.1} calls (mean 2.7~s) and 322 \code{gpt-4o} calls (mean 4.6~s). Of 2,524 messages, 1,649 were LLM-voiced and 72 kept their method text (the remainder predate the voicing field). The deterministic path, by contrast, completes a run in roughly 0.1--0.3~s (Section~\ref{sec:results}).
+
+%=====================================================================
+\section{Frontend Application and Visualization}\label{sec:ui}
+%=====================================================================
+The interface has five primary views (Fig.~\ref{fig:fe}); the top navigation also links the collaborator-contributed Experiment lab and Fleet analytics pages. Every value shown is computed by the backend; nothing is simulated. The screenshots below were captured with a headless browser from the application built from \code{main}, running against the repository's committed trace store; the diagnosis shown in Figs.~\ref{fig:ss-dash} and~\ref{fig:ss-chat} was run in deterministic mode (no LLM key was available in the capture environment), whereas the trace in Fig.~\ref{fig:ss-trace} is a stored GPT-4o run.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig09_frontend_backend.pdf}
+\caption{Frontend--backend communication: pages, shared client state and the endpoints they call (dashed: secondary call).}
+\label{fig:fe}
+\end{figure}
+
+\subsection{Overview}
+The Overview (\code{OverviewPage.jsx}, Fig.~\ref{fig:ss-overview}) states the oversight problem (opaque conversations, evidence that may not have been used, confidence without accountability), the observe--explain--oversee approach, the architecture, the six agents, the life of one question, how agents reach agreement (including a worked belief update and openness by persona), what AgentTrace records, the human-oversight criteria, the knowledge bases and the measured results, which it loads from \code{GET /evaluation/results}. An animated council ring illustrates messages travelling to the AgentTrace core. Its role is orientation: an operator learns what the system will and will not claim before using it.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.7\textwidth]{01_overview.png}
+\caption{Overview page of the running application: project statement, the council illustration, and the oversight problem the system addresses.}
+\label{fig:ss-overview}
+\end{figure*}
+
+\subsection{Agent Dashboard}
+The Agent dashboard (\code{DashboardPage.jsx}, Fig.~\ref{fig:ss-dash}) presents the latest diagnosis as a staged pipeline: (1) retrieved evidence with its \REAL/\SYN{} split and the labels the records point to, (2) the three first-pass agents with persona, finding, key evidence identifiers, confidence and expandable reasoning, (3) verification with supporting, contradicting and missing counts, the best alternative and the number of evidence-backed final claims, (4) ambiguity with the measured confidence and weakest factor, and (5) the final recommendation. Side panels show sensor health against the reference bands and the hypothesis comparison with the gate margin. The data come from the \code{/query} response cached in \code{DiagnosticsContext}; per-agent histories are loaded from \code{/traces/\{id\}/agents}. For oversight, the dashboard answers ``which agent concluded what, from which evidence'' at a glance.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.7\textwidth]{02_dashboard.png}
+\caption{Agent dashboard for a slurry-pump query: evidence composition, the three independent agent perspectives, verification (margin 0.51, 33/33 final claims evidence-backed) and the ambiguity assessment (measured confidence 0.78, weakest factor council agreement).}
+\label{fig:ss-dash}
+\end{figure*}
+
+\subsection{Diagnostic Chat}
+The Diagnostic chat (\code{ChatPage.jsx}, Fig.~\ref{fig:ss-chat}) is the operator's workspace. The user selects a knowledge base and data mode, types a question or picks an example, or uploads a CSV (which becomes a new \REAL{} partition; the original index is never overwritten). Submission calls \code{POST /query}. Each answer shows the coordinator's diagnosis, the review decision, confidence, the number of evidence records with their \REAL/\SYN{} split, latency and LLM mode; every reported channel as a chip marked when out of band; then a numbered report---conclusion, explanation with evidence chips, supporting evidence statements with \code{EV}/\code{D} identifiers, all evidence records, agent perspectives, and further sections for hypotheses, confidence factors and the gate. A history sidebar lists previous runs with their labels and decisions.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.7\textwidth]{03_chat.png}
+\caption{Diagnostic chat: the coordinator's answer (Bearing Wear, 78\%, \code{AUTO\_RESOLVE}), out-of-band channels, and cited supporting evidence with provenance (EV-001--EV-003, D-001).}
+\label{fig:ss-chat}
+\end{figure*}
+
+\subsection{Trace Explorer}
+The Trace explorer (\code{TraceExplorerPage.jsx}, Fig.~\ref{fig:ss-trace}) lists stored traces (\code{GET /traces}) and opens one (\code{/traces/\{id\}} and its sub-resources). The header shows the query, dataset, model, duration, status and code version (commit, branch, uncommitted changes) with download buttons for every export format, and the final decision. Summary counters report agents, messages, rounds, evidence references, challenges, resolutions, events, model tokens and score changes. The communication graph shows who talked to whom, filterable by round, with arrow weight for message count and dashed edges for messages never read; a step-by-step replay narrates each phase with the positions stated in it. Further tabs show how agents agreed (agents $\times$ rounds grid of positions), the message inspector (addressees versus readers, position before/after, wording source, reply chain), the timeline, per-agent executions with rendered prompts and raw responses, score changes, evidence flow, disagreements and raw events. This view is the core of the paper's observability claim: each of the questions in Section~I can be answered from it.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.7\textwidth]{04_traces.png}
+\caption{Trace explorer on the stored GPT-4o trace of Fig.~\ref{fig:lifecycle}: code version, export buttons, run counters (21 messages, 5 rounds, 220 events, 19,277 tokens, 3 score changes), the round-1 communication graph and the step-by-step replay with each agent's stated position.}
+\label{fig:ss-trace}
+\end{figure*}
+
+\subsection{Data \& Evaluation}
+The Data \& evaluation page (\code{AnalysisDashboard.jsx}, Fig.~\ref{fig:ss-data}) computes, live from \code{GET /datasets/summary}, total, real and synthetic record counts, failure classes, missing values (kept missing, never imputed), duplicates, components and per-channel sensor coverage by provenance; it plots the failure-mode distribution \REAL{} versus \SYN, synthetic scenario, severity and component coverage, sensor distributions and signatures by failure mode. From \code{GET /evaluation/results} it renders the before/after benchmark, and from \code{GET /analyses} the stored analyses. Its purpose is to let a reviewer judge whether the data behind a diagnosis can support it.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.7\textwidth]{05_analysis.png}
+\caption{Data \& evaluation page: data-quality counters for the AFRB knowledge base (56,350 records; 1,363 missing values kept missing), per-channel coverage by provenance, failure-mode distribution \REAL{} vs.\ \SYN{}, and synthetic coverage.}
+\label{fig:ss-data}
+\end{figure*}
+
+%=====================================================================
+\section{Dataset and Experimental Methodology}\label{sec:data}
+%=====================================================================
+Fig.~\ref{fig:data} summarises the data; Table~\ref{tab:data} lists the knowledge bases.
+
+\begin{table}[t]
+\centering
+\caption{Knowledge bases as loaded by the runtime (\code{GET /health}).}
+\label{tab:data}
+\footnotesize
+\begin{tabular}{@{}L{2.6cm}rrL{2.85cm}@{}}
+\toprule
+Knowledge base & \REAL & \SYN & Content\\
+\midrule
+AFRB sensor records & 50{,}000 & 6{,}350 & 7 channels, failure-mode label\\
+FailureSensorIQ & 5{,}629 & --- & sensor$\leftrightarrow$failure relevance (text)\\
+Hydraulic rig (UCI \#447) & 2{,}205 & --- & measured 60\,s load cycles\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{AFRB sensor records.} The AFRB file contains 50,000 records with seven channels, a system context, a multiple-choice question with four options, the correct option, difficulty and an ambiguity score. Its seven failure modes are almost perfectly balanced (7,039--7,250 each), there is no normal class and no missing value, ranges are bounded (e.g., vibration is a 0--1 index) and each record carries templated reasoning text. The repository does not document the origin of this dataset. The system labels it \REAL{} to distinguish it from the project's own generator; given these statistics we regard it as a curated benchmark and do \emph{not} treat it as raw plant telemetry. The loader keeps missing values missing (the original code median-imputed them) and builds canonical records.
+
+\textit{FailureSensorIQ.} The 5,629 multi-correct questions of FailureSensorIQ~\cite{constantinides2025failuresensoriq} relate sensors to failure events for industrial assets. The repository's audit found that about 58\% of questions ask for \emph{non}-relevant items while the original loader wrote every answer as relevant, and that 30 random ``supplement'' rows were mixed into the index; the loader now preserves polarity and the supplement is disabled. It is a relevance knowledge base, not telemetry.
+
+\textit{Hydraulic test rig (UCI \#447).} The only verifiably measured dataset is the ZeMA hydraulic rig~\cite{helwig2015condition,helwig2018uci}: 2,205 real 60\,s load cycles. \code{data/real/build\_hydraulic\_kb.py} computes per-cycle means of oil temperature (TS1), vibration (VS1, mm/s), pressure (PS1, converted to PSI) and flow (FS1); RPM, current and voltage are not measured and left empty. Because the rig degrades four components simultaneously, the label is the most severe component (cooler, valve, pump, accumulator) with the others as secondary labels. The repository notes that per-cycle means capture cooler degradation strongly but valve, pump and accumulator wear only weakly. This knowledge base has its own index and reference bands so units never mix with AFRB; it is not part of the benchmark.
+
+\textit{Synthetic records.} \code{data\_generator/synthetic\_industrial\_generator.py} deterministically (seeded, no LLM) generates 6,350 records addressing gaps in AFRB: normal operation (1,000); bearing, shaft and lubrication faults at three severities (450 each); seal failure, gearbox degradation and pump cavitation (600 each); mild cooling/electrical/valve variants (300); ambiguous pairs (600); mixed symptoms (300); missing-sensor cases with 1--3 blank channels (700); and contradictory sensors (300). Signatures of existing classes reuse medians measured on AFRB; the new families are documented \emph{scenario assumptions}, not engineering truths. Every row carries \code{Source\_Type=synthetic}, \code{Synthetic\_Scenario}, \code{Synthetic\_Generator\_Version} and \code{Synthetic\_Record\_ID}; a validation report checks ranges, missing rates ($\approx$3.5\% per channel), duplicates (0) and physical relationships. Synthetic rows use the AFRB schema and pass through the same loader, canonical records and embedding into a separate FAISS index.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig12_datasets.pdf}
+\caption{Dataset composition. (a) AFRB knowledge base by label and provenance: synthetic data adds classes absent from AFRB. (b) Hydraulic-rig cycles by most-severe component. (c) The 246 held-out benchmark cases by category and source.}
+\label{fig:data}
+\end{figure*}
+
+\textit{Benchmark design.} \code{data/synthetic/test\_scenarios.csv} contains 246 held-out cases (Fig.~\ref{fig:data}c): 176 synthetic scenarios generated with a \emph{different seed} and never indexed (94 clear faults, 15 normal equipment, 12 each of missing temperature, conflicting signals, no historical match and ambiguous failure, 10 mixed symptoms, 9 contradictory sensors), and 70 AFRB records that are excluded from retrieval when evaluated so a record cannot retrieve itself. Each case has acceptable labels, an expected-ambiguity flag and missing channels.
+
+\textit{Procedure and metrics.} \code{evaluation/benchmark.py} runs either the original pipeline (\emph{baseline}, from the original code) or the harness (in \code{real}, \code{synthetic} or \code{combined} mode) on the identical case file and scores the public response with \code{bench\_metrics.py}, which trusts no self-reported quality score. Diagnostic accuracy is the fraction of cases whose earliest failure-mode phrase in the final text is an acceptable label. A numeric claim is a number with a sensor context; it is unsupported if it matches neither the question, the retrieved records, nor the system's derived values (numbers equal to declared rule thresholds are counted separately). Missing-sensor fabrication is the fraction of cases with missing channels in which an unsupported number is attached to a missing channel. Evidence grounding is the fraction of cited evidence items whose identifiers are valid or whose numbers are supported. Retrieval precision@5 and hit@5 use the labels of the first five retrieved records and are computed on the 179 clear-fault, real-hold-out and normal-equipment cases. Review metrics use \code{expected\_ambiguity}: ambiguity recall is the review rate of expected-ambiguous cases and the ``clear cases sent to review'' rate is that of the others; we also report auto-resolve rate, accuracy among auto-resolved cases and the fraction of wrong answers caught by the gate.
+
+\textit{LLM configuration.} The documented benchmark was run with no LLM in either system: the baseline used its rule-based offline fallback and the harness its deterministic agents. LLM-mode quality was not measured.
+
+\textit{Experimental configurations.} We report (i) the five committed result files in \code{evaluation/results/}: baseline, harness in each data mode, and combined mode without the feedback loop; and (ii) our own re-run of the current \code{main} in combined, real and synthetic mode, combined with \code{COLLAB\_MODE=off}, and combined with \code{MAX\_FEEDBACK\_ROUNDS=0}. The re-runs used Python~3.13 on a two-core CPU with \code{HARNESS\_USE\_LLM=false}. The MiniLM model could not be downloaded in that environment, so the labelled hashing fallback was used and the semantic pass was automatically skipped for the MiniLM-built indexes; all other passes were unchanged. The baseline could not be re-run because the original code is not tagged in the repository; its numbers come only from the committed file.
+
+%=====================================================================
+\section{Experimental Results and Performance Evaluation}\label{sec:results}
+%=====================================================================
+\textit{Verification of reported improvements.} We recomputed the headline numbers from the committed JSON files and the per-case rows they contain. All four claims match the files exactly (Table~\ref{tab:results}): diagnostic accuracy 25.6\% $\to$ 94.3\% (63/246 $\to$ 232/246); held-out real accuracy 14.3\% $\to$ 94.3\% (10/70 $\to$ 66/70); unsupported numeric claims 24.7\% (828 of 3,352) $\to$ 0\% (0 of 4,105); retrieval hit@5 17.9\% $\to$ 96.1\%. The committed results were produced before the collaborative council was added (the files date from the first commit), so they describe the harness without collaboration.
+
+\begin{table*}[t]
+\centering
+\caption{Benchmark results from the committed result files (246 held-out cases, no LLM in either system). Arrows: direction of improvement.}
+\label{tab:results}
+\footnotesize
+\resizebox{\textwidth}{!}{\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Metric & Baseline & Harness \REAL{} KB & Harness \SYN{} KB & Harness \textsc{combined} & \textsc{combined}, no feedback\\
+\midrule
+Diagnostic accuracy, all 246 $\uparrow$ & 25.6 & 72.8 & 62.6 & \textbf{94.3} & 94.3\\
+Accuracy, 70 held-out real records $\uparrow$ & 14.3 & 92.9 & 20.0 & \textbf{94.3} & 94.3\\
+Accuracy, 176 synthetic scenarios $\uparrow$ & 30.1 & 64.8 & 79.5 & \textbf{94.3} & 94.3\\
+Unsupported numeric claims $\downarrow$ & 24.7 (828/3{,}352) & 0 & 0 & \textbf{0} (0/4{,}105) & 0\\
+Missing-sensor fabrication $\downarrow$ & 41.7 & 0 & 0 & \textbf{0} & 0\\
+Evidence grounding of cited items $\uparrow$ & 17.5 & 100 & 100 & \textbf{100} & 100\\
+Retrieval precision@5 $\uparrow$ & 11.5 & 67.3 & 81.1 & \textbf{90.8} & 90.8\\
+Retrieval hit@5 $\uparrow$ & 17.9 & 70.9 & 86.6 & \textbf{96.1} & 96.1\\
+Ambiguous cases sent to review (recall) $\uparrow$ & 100 & 74.2 & 88.7 & 77.4 & 77.4\\
+Clear cases sent to review $\downarrow$ & 100 & 36.4 & 66.3 & 20.7 & 16.3\\
+Accuracy when auto-resolved $\uparrow$ & n/a & 94.7 & 92.8 & \textbf{98.8} & 98.2\\
+Wrong answers caught by the gate $\uparrow$ & 100 & 89.6 & 94.6 & 85.7 & 78.6\\
+Median latency (ms) & 124 & 115 & 88 & 114 & 107\\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig11_benchmark.pdf}
+\caption{Before/after comparison on the 246-case benchmark (committed result files).}
+\label{fig:bench}
+\end{figure}
+
+\textit{Analysis.} Fig.~\ref{fig:bench} shows the main comparison. Most of the accuracy gain comes from the numeric evidence engine and multi-stage retrieval: with the real knowledge base alone, held-out real accuracy rises from 14.3\% to 92.9\% (Fig.~\ref{fig:modes}). Synthetic data adds coverage the real data lacks: synthetic-scenario accuracy rises from 64.8\% (real KB) to 94.3\% (combined), driven by categories without real examples---normal equipment goes from 0 to 100\% (Fig.~\ref{fig:cats}). On its own, synthetic data is not a substitute for real data: the synthetic-only knowledge base reaches only 20\% on the real hold-out. The baseline scores 100\% on missing-temperature, conflicting-signal and ambiguous categories only because its fallback always answered ``bearing wear'', which happens to be acceptable there; correspondingly, it flagged every case for review, so its 100\% ambiguity recall and errors-caught rate carry no information.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig13_modes.pdf}
+\caption{Accuracy by knowledge-base mode. Real data drives accuracy on real records; synthetic data adds coverage of scenarios that real data lacks.}
+\label{fig:modes}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig14_categories.pdf}
+\caption{Per-category accuracy, baseline vs.\ harness (combined).}
+\label{fig:cats}
+\end{figure}
+
+\textit{Feedback loop and gate.} The feedback loop did not change top-1 accuracy in the committed results (94.3\% with and without). It changed safety: wrong answers caught by the gate rose from 78.6\% to 85.7\% and auto-resolved accuracy from 98.2\% to 98.8\%, at the cost of more clear cases routed to review (16.3\% $\to$ 20.7\%).
+
+\textit{Hallucination results.} The 0\% unsupported-claim rate is expected for the deterministic path, which emits only templated, cited statements; it shows that the harness's own output is grounded, not that an LLM was prevented from hallucinating. The claim validator's value lies in LLM mode, where it is exercised by an adversarial fake-LLM unit test that invents readings, labels and evidence identifiers and returns malformed payloads; none of its fabrications reach the output. Thirty-eight numbers in harness output equal thresholds of declared consistency rules and are reported separately.
+
+\textit{Reproduction on current \code{main}.} Fig.~\ref{fig:repro} compares the committed combined result with our re-runs. With \code{COLLAB\_MODE=off} (the configuration of the committed files), the re-run reproduces accuracy (94.3\%), held-out real accuracy (94.3\%) and synthetic accuracy (94.3\%) exactly; hit@5 is 95.5\% instead of 96.1\%, consistent with the disabled semantic pass. With the collaborative council enabled (the default on \code{main}), accuracy is 94.7\% (233/246), held-out real accuracy 92.9\% (65/70) and synthetic accuracy 95.5\% (168/176); unsupported numeric claims remain 0 of 3,705. The council made the gate more cautious: the auto-resolve rate fell from 67.1\% to 56.9\%, accuracy among auto-resolved cases rose from 98.8\% to 100\% (140/140), and all 13 wrong answers were sent to review, while the share of clear cases sent to review rose from 19.0\% to 30.4\%. In the real-only and synthetic-only modes the re-run gives 72.0\% and 77.2\% overall accuracy (92.9\% and 54.3\% on the real hold-out). The repository's own council documentation reports a different absolute count (227/246) from an earlier run; we could not reproduce that count and report our measured values instead.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig15_reproduction.pdf}
+\caption{Committed result file versus our re-runs of the current \code{main} branch (combined mode, deterministic agents, semantic pass disabled in the re-run environment).}
+\label{fig:repro}
+\end{figure*}
+
+\textit{Latency.} The deterministic harness answers in a median of 114~ms (committed) and 152~ms (our re-run with the council, on a two-core machine). With LLM agents and voicing, the stored traces average 58.3~s per run; latency is dominated by model calls.
+
+\textit{Caveats.} (i) No LLM was used in the benchmark, so these numbers characterise the deterministic evidence engine and harness, not LLM reasoning quality. (ii) The synthetic test scenarios come from the same generator family as the synthetic knowledge base, so synthetic-scenario accuracy is optimistic; the 70 held-out real records are the more meaningful figure. (iii) Those ``real'' records are AFRB records whose provenance is undocumented and whose statistics suggest a curated benchmark (Section~\ref{sec:data}). (iv) Accuracy is scored by matching the earliest label phrase in the final text, which favours systems that state one label clearly. (v) The benchmark contains 246 cases, so a one-case change moves accuracy by 0.4 points; no confidence intervals or significance tests are reported in the repository. These results do \emph{not} establish real-world industrial deployment accuracy.
+
+%=====================================================================
+\section{Implementation and Technology Stack}
+%=====================================================================
+Fig.~\ref{fig:stack} summarises the verified dependencies (\code{backend/requirements.txt}, \code{frontend/package.json}). The backend comprises about 17,300 lines of Python including 1,300 lines of tests; the frontend about 11,700 lines of JSX/JS/CSS.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig10_stack.pdf}
+\caption{Technology stack by layer, as declared in the repository's dependency files.}
+\label{fig:stack}
+\end{figure}
+
+\textit{Python and FastAPI.} Python hosts the numeric analysis and agents; FastAPI with Uvicorn provides typed endpoints with Pydantic~2 models for requests and responses; asyncio runs first-pass agents concurrently. \textit{FAISS and sentence-transformers.} FAISS (\code{faiss-cpu}) provides exact L2 search; sentence-transformers with PyTorch runs the MiniLM encoder; NumPy and pandas implement numeric retrieval, reference statistics and loaders; scikit-learn provides the hashing fallback embedder. No model is trained by the project; PyTorch is used only as the embedding runtime. \textit{SQLite} stores analyses and the ten AgentTrace tables in a single file, which keeps the system easy to install and the traces portable. \textit{LLM integration.} \code{utils/llm\_client.py} calls the OpenAI Chat Completions REST API (default model \code{gpt-4o}) or a local Ollama server through \code{httpx}, supports reasoning models by dropping \code{temperature}, and reports every call to AgentTrace; without a key the agents run deterministically. \textit{React, Vite, Tailwind, Recharts.} The frontend uses React~18 with React Router~7, Recharts for charts, Tailwind CSS~3 for styling, axios for HTTP and Vite~8 for development and builds. \textit{Testing.} The suite (\code{pytest}) ran 81 offline tests in our environment (all passing), covering query preparation, data provenance and determinism, harness behaviour (missing temperature never invented, no-match abstention, contradictory sensors routed to review, feedback re-running only affected agents, mode isolation), confidence and gate criteria, the claim validator, the adversarial fake LLM, agent crash containment, AgentTrace (pooling rule, deliveries, score-change chaining, persistence across restart, concurrency, every API endpoint) and experiments.
+
+%=====================================================================
+\section{Discussion}
+%=====================================================================
+\textit{Architectural strengths.} The central design decision is that the components which determine trust---evidence checking, targeted retrieval, claim validation, confidence and the gate---are deterministic code, while agents contribute perspectives. This keeps the number of LLM calls bounded, makes the safety-relevant logic testable, and means that the system still works, with identical safety properties, when no LLM is available.
+
+\textit{Reliability and transparency.} Reliability improvements come from refusing to invent: no imputation, unit handling, per-sensor number matching and explicit abstention. Transparency comes from identifiers: because every statement cites \code{EV}/\code{D} items and every item records its provenance and retrieval round, an explanation is a set of checkable references rather than a narrative.
+
+\textit{Deterministic orchestration.} Fixing the control flow (bounded loops, at most one action per deficiency, order-independent council steps) makes runs reproducible and traces comparable across runs and code versions. The cost is flexibility: the agents cannot invent new investigation strategies beyond the declared deficiency actions.
+
+\textit{Evidence-based decisions and human oversight.} The council is allowed to change the ranking but not to raise confidence, and the gate's reasons are explicit. The re-run results illustrate the trade-off a human-in-the-loop system must make: the council eliminated wrong auto-resolutions but sent more correct cases to people. Which operating point is right depends on the cost of review versus the cost of an unreviewed error, and the system exposes the parameters (\code{COLLAB\_CONF\_WEIGHT}, gate thresholds) rather than hiding them.
+
+\textit{Observability.} AgentTrace answers questions that application logs cannot: whether a message was read, whether a record was in the prompt or only in the state, which operation changed a score and by how much, and which code produced the run. Recording observed deliveries rather than intended recipients is the key distinction for debugging conversational systems.
+
+\textit{Scalability and practical implications.} Exact FAISS search over 64k vectors and a per-run SQLite connection are adequate for a single-site prototype; the deterministic path answers in about 0.1--0.2~s, while LLM-voiced runs take tens of seconds and dozens of model calls. Trace volume is substantial (about 370 events and nearly 1,000 evidence-link rows per run on average), which matters for retention. For industrial practice, the architecture suggests a pattern: let models propose and explain, but let code check, score and escalate, and keep a complete record.
+
+\textit{Trade-offs and unresolved challenges.} Hand-set constants (fusion weights, factor thresholds, gate limits, openness values) encode judgement that has not been validated by domain experts. Regular-expression claim extraction can miss claims phrased without units or attach a number to the wrong sensor. Persona-based LLM voicing improves readability but adds latency and cost without changing decisions.
+
+%=====================================================================
+\section{Limitations and Future Work}\label{sec:limits}
+%=====================================================================
+\textit{Limitations of the implemented system.} (1) The benchmark measures the deterministic path only; LLM-mode accuracy, hallucination under real models and the effect of voicing were not evaluated. (2) The confidence value is a heuristic score, not a calibrated probability; no reliability diagram or expected calibration error has been computed~\cite{guo2017calibration}. (3) The main knowledge base's provenance is undocumented and its distribution suggests a curated benchmark; the only verifiably measured data (hydraulic rig) is small, uses per-cycle means that hide transient faults, and is not in the benchmark. (4) Synthetic test scenarios share the generator family of the synthetic knowledge base. (5) Queries are single snapshots of up to seven channels; there is no time-series reasoning. (6) The system has no authentication, authorisation or multi-tenant isolation, and SQLite with one file is not a distributed trace store. (7) The G8 criterion tests only \code{CRITICAL} severity although its description mentions HIGH. (8) No user study has evaluated whether the interface improves human oversight decisions~\cite{bansal2021whole}.
+
+\textit{Future work (not implemented).} Larger and verifiably measured industrial datasets with documented provenance, and expanded benchmark coverage including LLM-mode runs with repeated seeds and confidence intervals; streaming integration with real-time sensor feeds and time-series features; calibration of the confidence score (e.g., temperature scaling or isotonic regression on held-out data) and expert validation of gate thresholds; exporting AgentTrace records to OpenTelemetry-compatible collectors~\cite{otel_genai} and a distributed, retention-managed trace store; scalable orchestration (job queues, horizontal scaling, approximate FAISS indexes); advanced monitoring such as drift detection over traces and alerting on unread messages or rising review rates; and production hardening---authentication, role-based access to traces that contain prompts, secret management and audit of reviewer actions.
+
+%=====================================================================
+\section{Conclusion}
+%=====================================================================
+\sys{} addresses a practical gap in agentic AI: multi-agent systems decide through conversation, but people who must answer for those decisions usually cannot see the conversation, the evidence each agent actually used, or why a case was or was not escalated. The system combines a six-agent industrial fault-diagnosis council with a deterministic harness---multi-stage retrieval with provenance-labelled evidence, a collaborative council based on log-linear pooling that cannot inflate confidence, adversarial verification with targeted feedback, claim validation, factor-based confidence and an explicit review gate---and with AgentTrace, an append-only trace model that records messages and their observed deliveries, evidence from retrieval to verification, hypothesis states, score changes and code versions, exposed through an API and a five-view interface. On the repository's 246-case benchmark without an LLM, the harness raised diagnostic accuracy from 25.6\% to 94.3\%, held-out real accuracy from 14.3\% to 94.3\% and retrieval hit@5 from 17.9\% to 96.1\%, and reduced unsupported numeric claims from 24.7\% to 0\%; an independent re-run of the current code reproduced these results closely and showed that the collaborative council trades auto-resolution for safety. These results characterise the deterministic evidence engine on a modest benchmark, not deployed industrial accuracy. The broader lesson is architectural: autonomy in multi-agent systems is easier to trust when agents propose, code verifies and escalates, and every step leaves an inspectable record.
+
+\section*{Acknowledgment}
+The author thanks Karan Jain for the Experiment Lab, Fleet analytics, trace-insight and review-panel contributions merged from the \code{experiment-lab} branch.
+
+\balance
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

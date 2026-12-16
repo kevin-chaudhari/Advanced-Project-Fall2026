@@ -1,0 +1,21 @@
+digraph G {
+  graph [rankdir=LR, fontname="Liberation Sans", nodesep=0.14, ranksep=0.3, pad=0.05];
+  node [shape=box, style="rounded,filled", fillcolor=white, color="#555555", fontname="Liberation Sans", fontsize=8.5, margin="0.06,0.03", penwidth=0.8];
+  edge [color="#444444", arrowsize=0.5, penwidth=0.8, fontname="Liberation Sans", fontsize=7.5];
+  subgraph cluster_hooks { label="Observation points"; style=rounded; color="#888888"; fontsize=8.5;
+    h1 [label="state.post() / inbox() /\nread_board()"];
+    h2 [label="orchestrator wrappers\n(analyze, collab steps,\nexchange steps)"];
+    h3 [label="llm_client.generate_json\n(rendered prompt, raw response)"];
+    h4 [label="retrieval / scoring /\nconfidence / gate"];
+  }
+  rec [label="TraceRecorder (one per run)\nmonotonic seq · ContextVar for the\ncurrent execution · dedup keys\nerrors counted, never raised", fillcolor="#e8eef7"];
+  w [label="TraceWriter\nwrite-through,\nappend-only events"];
+  subgraph cluster_db { label="SQLite (schema ida.agenttrace/1.1)"; style="rounded,filled"; fillcolor="#f4f4f4"; color="#888888"; fontsize=8.5;
+    t1 [label="agent_traces\ntrace_events\ntrace_messages\ntrace_message_deliveries\ntrace_agent_executions", shape=note];
+    t2 [label="trace_evidence\ntrace_evidence_links\ntrace_hypothesis_states\ntrace_llm_calls\ntrace_score_changes", shape=note];
+  }
+  r [label="TraceReader +\nTraceAnalyzer\n(graph, timeline,\ndisagreements,\nevidence flow)"];
+  api [label="/traces/* API\n+ export (JSON, MD, CSV, zip)"];
+  ui [label="Trace explorer\n(React)", fillcolor="#e8eef7"];
+  h1->rec; h2->rec; h3->rec; h4->rec; rec->w; w->t1; w->t2; t1->r; t2->r; r->api->ui;
+}

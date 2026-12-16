@@ -1,0 +1,14 @@
+digraph G {
+  graph [rankdir=TB, fontname="Liberation Sans", nodesep=0.12, ranksep=0.12, pad=0.05];
+  node [shape=box, style="filled", fillcolor=white, color="#666666", fontname="Liberation Sans", fontsize=8.5, margin="0.06,0.03", penwidth=0.7, width=1.25];
+  edge [style=invis];
+  subgraph cluster_1 { label="Presentation"; style="filled"; fillcolor="#eef2f8"; color="#999999"; fontsize=9;
+    a1 [label="React 18"]; a2 [label="React Router 7"]; a3 [label="Recharts 3"]; a4 [label="Tailwind CSS 3"]; a5 [label="Vite 8 · axios"]; }
+  subgraph cluster_2 { label="Service / API"; style="filled"; fillcolor="#f4f4f4"; color="#999999"; fontsize=9;
+    b1 [label="FastAPI"]; b2 [label="Uvicorn (ASGI)"]; b3 [label="Pydantic 2"]; b4 [label="python-dotenv"]; b5 [label="pytest (81 tests)"]; }
+  subgraph cluster_3 { label="Reasoning harness (Python)"; style="filled"; fillcolor="#eef2f8"; color="#999999"; fontsize=9;
+    c1 [label="asyncio orchestration"]; c2 [label="NumPy / pandas"]; c3 [label="scikit-learn\n(hashing fallback)"]; c4 [label="OpenAI / Ollama\n(optional, httpx)"]; c5 [label="claim validator\n(regex)"]; }
+  subgraph cluster_4 { label="Retrieval & persistence"; style="filled"; fillcolor="#f4f4f4"; color="#999999"; fontsize=9;
+    d1 [label="FAISS (IndexFlatL2)"]; d2 [label="sentence-transformers\nall-MiniLM-L6-v2"]; d3 [label="PyTorch (embedding\nmodel runtime)"]; d4 [label="SQLite\n(analyses + AgentTrace)"]; d5 [label="CSV knowledge bases"]; }
+  a3->b3->c3->d3;
+}

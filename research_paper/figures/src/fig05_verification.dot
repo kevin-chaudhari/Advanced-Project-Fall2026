@@ -1,0 +1,18 @@
+digraph G {
+  graph [rankdir=TB, fontname="Liberation Sans", nodesep=0.2, ranksep=0.2, pad=0.05];
+  node [shape=box, style="rounded,filled", fillcolor=white, color="#555555", fontname="Liberation Sans", fontsize=9, margin="0.07,0.04", penwidth=0.8];
+  edge [color="#444444", arrowsize=0.55, penwidth=0.8, fontname="Liberation Sans", fontsize=7.5];
+  out [label="Agent output / council message / final text\n(statements citing EV-xxx and D-xxx)", fillcolor="#e8eef7"];
+  ext [label="Extract claims\nnumber + unit → sensor (per-sensor matching)\nEV/D references · failure-mode labels"];
+  src [label="Allowed sources\nuser query · retrieved records\nderived values D-xxx · declared rule thresholds"];
+  cls [label="Classify", shape=diamond, width=1.1, height=0.45, margin=0.02];
+  s  [label="SUPPORTED"]; d [label="DERIVED"]; u [label="UNSUPPORTED", fillcolor="#f3e6e6"];
+  act [label="Remove sentence from lists, or replace with\n“[unverified statement removed]”; reject invalid IDs\nand unknown labels; reject voiced LLM text"];
+  vx  [label="Verification Analyst: supports / contradicts / missing /\nalternative per candidate; agreement without evidence flagged"];
+  def [label="Deficiencies → targeted actions\nHISTORICAL_EVIDENCE_WEAK · NO_HISTORICAL_MATCH\nCONFLICTING_HYPOTHESES · WEAK_RETRIEVAL\nMETADATA_EVIDENCE_MISSING · UNSUPPORTED_CLAIMS"];
+  out -> ext -> cls; src -> cls;
+  cls -> s; cls -> d; cls -> u; u -> act;
+  {rank=same; s; d; u}
+  out -> vx [style=dashed]; vx -> def;
+  {rank=same; ext; src}
+}

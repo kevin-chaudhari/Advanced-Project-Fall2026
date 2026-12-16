@@ -1,0 +1,22 @@
+digraph G {
+  graph [rankdir=LR, fontname="Liberation Sans", nodesep=0.15, ranksep=0.3, pad=0.05];
+  node [shape=box, style="rounded,filled", fillcolor=white, color="#555555", fontname="Liberation Sans", fontsize=9, margin="0.07,0.04", penwidth=0.8];
+  edge [color="#444444", arrowsize=0.55, penwidth=0.8, fontname="Liberation Sans", fontsize=7.5];
+  prof [label="QueryProfile\nsensors · missing channels\ndirections · equipment\nmentioned failure modes", fillcolor="#e8eef7"];
+  subgraph cluster_p { label="Candidate generation over active partitions (REAL / SYNTHETIC / both)"; style=rounded; color="#888888"; fontsize=9;
+    s1 [label="Pass 1  Semantic\nFAISS IndexFlatL2, MiniLM-L6-v2\nk_sem = 40, sim = 1 − d²/2"];
+    s2 [label="Pass 2  Metadata\nequipment type, failure modes;\nfiltered scan for text-only KB"];
+    s3 [label="Pass 3  Numeric\nweighted robust distance\n(median/IQR, η² weights),\ncoverage penalty, k_num = 60"];
+    s4 [label="Pass 4  Historical\nGaussian-kernel label vote over\n25 nearest cases (synthetic ×0.8)"];
+  }
+  fuse [label="Weighted fusion\nnumeric .50 · semantic .20\nhistorical .15 · metadata .15"];
+  div  [label="Diversify\ntop-k with both leading\nhistorical labels present"];
+  ev   [label="Evidence objects EV-001…\nrecord id · REAL/SYNTHETIC\nfused & per-method scores\nselection reason · round", fillcolor="#e8eef7"];
+  nm   [label="No-match test\nbest distance > 1.25 × P99.5\nof NN distances", fillcolor="#f4f4f4"];
+  prof -> s1; prof -> s2; prof -> s3; prof -> s4;
+  s1 -> fuse; s2 -> fuse; s3 -> fuse; s4 -> fuse;
+  s3 -> nm [style=dashed];
+  fuse -> div -> ev;
+  fb [label="Targeted re-retrieval\n(label filter, wider k,\nequipment filter)", style="rounded,dashed,filled"];
+  fb -> prof [style=dashed, constraint=false, label="feedback loop"];
+}
