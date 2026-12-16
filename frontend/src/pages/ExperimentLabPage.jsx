@@ -325,9 +325,11 @@ function ExperimentView({ id, onChanged }) {
   const [sp, setSp] = useSearchParams()
   const selected = useMemo(() => (sp.get('sel') || '').split(',').filter(Boolean).map(Number), [sp])
   const view = sp.get('view') || 'sweeps'
-  const update = (patch) => setSp((p) => { const n = new URLSearchParams(p); Object.entries(patch).forEach(([k, v]) => (v == null || v === '' ? n.delete(k) : n.set(k, v))); return n }, { replace: true })
+  // switching tab adds a history entry (browser Back returns to the previous tab); ticking runs does not
+  const update = (patch) => setSp((p) => { const n = new URLSearchParams(p); Object.entries(patch).forEach(([k, v]) => (v == null || v === '' ? n.delete(k) : n.set(k, v))); return n },
+    { replace: !('view' in patch) || (patch.view || 'sweeps') === view })
   const setSelected = (v) => update({ sel: (typeof v === 'function' ? v(selected) : v).join(',') })
-  const setView = (v) => update({ view: v === 'sweeps' ? null : v })
+  const setView = (v) => update({ view: v === 'sweeps' ? null : v, from: null })
   // a new tab starts at its top (the previous tab may have been scrolled far down)
   useEffect(() => { const sec = document.getElementById('lab-tabs')?.parentElement; if (sec && sec.getBoundingClientRect().top < 0) sec.scrollIntoView({ block: 'start' }) }, [view])
   const [compare, setCompare] = useState(null)
@@ -363,7 +365,7 @@ function ExperimentView({ id, onChanged }) {
   const openRun = (i) => {
     setHighlight(i)
     const base = exp.runs.find((r) => r.is_baseline)
-    update({ view: 'runs', ...(base && base.run_index !== i ? { sel: [base.run_index, i].join(',') } : {}) })
+    update({ view: 'runs', from: view === 'runs' ? null : view, ...(base && base.run_index !== i ? { sel: [base.run_index, i].join(',') } : {}) })
   }
 
   // "Find the exact point": a new sweep of one sensor with values strictly between two tried values
@@ -375,6 +377,7 @@ function ExperimentView({ id, onChanged }) {
         name: `Refine ${f.label.toLowerCase()} ${fmt(lo)}–${fmt(hi)}`, kind: 'sensor_sweep', question: exp.spec.question,
         dataset_type: exp.spec.dataset_type, data_mode: exp.spec.data_mode, top_k: exp.spec.top_k ?? 8,
         factors: { [f.factor]: values }, source_trace_id: exp.source_trace_id || undefined,
+        parent_experiment_id: exp.experiment_id,
       })
       onChanged?.()
       nav(`/lab/${r.experiment_id}`)
@@ -392,6 +395,12 @@ function ExperimentView({ id, onChanged }) {
 
   return (
     <div className="mx-auto max-w-[1280px] px-4 sm:px-6 py-4 space-y-3">
+      {exp.spec.parent_experiment && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-primary-100 bg-primary-50 px-3 py-2 text-[12.5px]">
+          <Link to={`/lab/${exp.spec.parent_experiment.experiment_id}`} className="btn-primary py-1 text-[12.5px]">← Back to {exp.spec.parent_experiment.name || 'the original experiment'}</Link>
+          <span className="text-ink">This experiment narrows down a switch point found in <span className="mono">{exp.spec.parent_experiment.experiment_id}</span>.</span>
+        </div>
+      )}
       <header>
         <p className="flex flex-wrap items-center gap-x-2 text-[11.5px] text-muted">
           <span className="mono">{exp.experiment_id}</span>
@@ -460,7 +469,7 @@ function ExperimentView({ id, onChanged }) {
             <GridChart grid={a.grid} colorOf={colorOf} onOpenRun={openRun} /></div>}
           {a.ready && view === 'sweeps' && !a.grid && <>
             <div className="mb-5 rounded-xl border border-line bg-surface p-3"><p className="mb-2 text-[13px] font-semibold text-ink">Response chart</p>
-              <ResponseChart exp={exp} colorOf={colorOf} onOpenRun={openRun} onCompare={(ids) => update({ sel: ids.join(','), view: 'runs' })} /></div>
+              <ResponseChart exp={exp} colorOf={colorOf} onOpenRun={openRun} onCompare={(ids) => update({ sel: ids.join(','), view: 'runs', from: 'sweeps' })} /></div>
             <p className="mb-3 text-[12px] text-muted">Each value tried, in order; colour = the diagnosis it produced, a vertical line = the answer changes. Click a value to compare it with the baseline.</p>
             <FactorSweeps factors={a.factors} colorOf={colorOf} onOpenRun={openRun} onRefine={refine} baselineAnswer={a.baseline?.answer} /></>}
           {a.ready && view === 'steps' && <><p className="mb-2 text-[12px] text-muted">Steps matched across runs by what they are. Numbers are the order the steps ran in the baseline (steps the baseline never ran continue the count). “Linked to the answer” = runs that decided the same here mostly reached the same diagnosis; the flag marks the first such step.</p>
@@ -469,6 +478,12 @@ function ExperimentView({ id, onChanged }) {
           {a.ready && view === 'ribbons' && <StepRibbons runs={reps} allRuns={a.ribbon_runs} divergence={a.step_divergence} colorOf={colorOf} />}
           {view === 'runs' && (
             <div className="space-y-4">
+              {sp.get('from') && VIEWS.some(([v]) => v === sp.get('from')) && (
+                <div className="flex flex-wrap items-center gap-3 rounded-lg border border-primary-100 bg-primary-50 px-3 py-2 text-[12.5px]">
+                  <button type="button" onClick={() => setView(sp.get('from'))} className="btn-primary py-1 text-[12.5px]">← Back to {VIEWS.find(([v]) => v === sp.get('from'))[1]}</button>
+                  <span className="text-ink">Comparing the run you clicked with the baseline, step by step and agent by agent.</span>
+                </div>
+              )}
               <div><p className="mb-2 text-[12px] text-muted">Tick runs to compare (2–8).</p>
                 <RunsTable runs={exp.runs} colorOf={colorOf} selected={selected} onToggle={toggle} highlight={highlight} /></div>
               <div id="lab-compare">

@@ -11,7 +11,22 @@ import { RunCard } from './GridChart'
 
 const SENSOR_UNIT = { temperature: '°C', vibration: '', pressure: 'PSI', rpm: 'RPM', current: 'A', voltage: 'V', flow_rate: 'L/min' }
 const SENSOR_LABEL = { temperature: 'Temperature', vibration: 'Vibration', pressure: 'Pressure', rpm: 'Speed', current: 'Current', voltage: 'Voltage', flow_rate: 'Flow rate' }
-const SERIES = ['#6E5A3E', '#5C726F', '#A9773A', '#8E463D', '#66745A', '#7D6F8A', '#3B3731']
+// one colour + one marker shape per sensor, so overlaid sensors stay apart (mid-tone, not bright)
+const SERIES = ['#3D6E8F', '#B0603A', '#4F8A5B', '#7A5C9E', '#B8902E', '#2F8A87', '#A3485D']
+const SHAPES = ['circle', 'square', 'triangle', 'diamond', 'triangleDown', 'pentagon', 'cross']
+
+function Marker({ shape, cx, cy, r, ...rest }) {
+  const poly = (pts) => <polygon points={pts.map(([px, py]) => `${cx + px * r},${cy + py * r}`).join(' ')} {...rest} />
+  switch (shape) {
+    case 'square': return <rect x={cx - r * 0.85} y={cy - r * 0.85} width={r * 1.7} height={r * 1.7} rx={1} {...rest} />
+    case 'triangle': return poly([[0, -1.1], [1, 0.75], [-1, 0.75]])
+    case 'triangleDown': return poly([[0, 1.1], [1, -0.75], [-1, -0.75]])
+    case 'diamond': return poly([[0, -1.15], [1.15, 0], [0, 1.15], [-1.15, 0]])
+    case 'pentagon': return poly([0, 1, 2, 3, 4].map((k) => [Math.cos(-Math.PI / 2 + k * 2 * Math.PI / 5) * 1.05, Math.sin(-Math.PI / 2 + k * 2 * Math.PI / 5) * 1.05]))
+    case 'cross': return poly([[-0.35, -1], [0.35, -1], [0.35, -0.35], [1, -0.35], [1, 0.35], [0.35, 0.35], [0.35, 1], [-0.35, 1], [-0.35, 0.35], [-1, 0.35], [-1, -0.35], [-0.35, -0.35]])
+    default: return <circle cx={cx} cy={cy} r={r} {...rest} />
+  }
+}
 const REVIEW = ['AUTO_RESOLVE', 'REQUIRES_HUMAN_REVIEW']
 const REVIEW_COLOR = { AUTO_RESOLVE: '#78866B', REQUIRES_HUMAN_REVIEW: '#C18D4D' }
 
@@ -50,6 +65,8 @@ export default function ResponseChart({ exp, colorOf, onOpenRun, onCompare }) {
   const [showBand, setShowBand] = useState(true)
   const [showGate, setShowGate] = useState(true)
   const [pick, setPick] = useState(null)
+  const [hot, setHot] = useState(null)          // sensor under the pointer (legend or line): highlighted, others dimmed
+  const [hidden, setHidden] = useState(() => new Set())   // sensors switched off in the legend
   const metric = Y_METRICS[yKey]
   const overlay = xKey === '__all'
 
@@ -64,11 +81,19 @@ export default function ResponseChart({ exp, colorOf, onOpenRun, onCompare }) {
       const withX = pts.map((p) => ({ ...p, x: overlay ? (bv ? ((p.raw - bv) / bv) * 100 : 0) : p.raw, y: metric.get(p.run) }))
         .filter((p) => p.y != null)
       withX.sort((a, b) => (numeric ? a.x - b.x : String(a.x).localeCompare(String(b.x))))
-      return { factor: f, color: SERIES[i % SERIES.length], numeric, baseValue: bv, points: withX }
+      return { factor: f, color: SERIES[i % SERIES.length], shape: SHAPES[i % SHAPES.length], numeric, baseValue: bv, points: withX }
     }).filter((s) => s.points.length)
   }, [done, base, xKey, overlay, sensorFactors, metric])
 
   const allPts = series.flatMap((s) => s.points)
+  const shown = overlay ? series.filter((s) => !hidden.has(s.factor)) : series
+  // overlay: nudge each sensor sideways a little so points with the same value don't sit on top of each other
+  // on a category axis (e.g. Final diagnosis) every sensor sits on the same row, so give each sensor its own lane
+  // inside the row (small vertical offset) instead; on a number axis nudge sideways
+  const lane = (s) => (series.indexOf(s) - (series.length - 1) / 2)
+  const dodge = (s) => (overlay && !cats ? lane(s) * 5 : 0)
+  const laneY = (s) => (overlay && cats ? lane(s) * 5 : 0)
+  const dim = (s) => overlay && hot && hot !== s.factor
   const numericX = series.every((s) => s.numeric)
   const cats = metric.kind === 'cat'
     ? (metric.cats || [...new Set(allPts.map((p) => p.y))].sort((a, b) => allPts.filter((p) => p.y === b).length - allPts.filter((p) => p.y === a).length))
@@ -103,7 +128,7 @@ export default function ResponseChart({ exp, colorOf, onOpenRun, onCompare }) {
   }
   const pointColor = (p, s) => (colorBy === 'answer' ? colorOf(p.run.answer) : colorBy === 'review' ? REVIEW_COLOR[p.run.review_decision] || '#8A8170' : s.color)
   const linePath = (s) => s.points.map((p, i) => {
-    const px = x(p.x), py = y(p.y)
+    const px = x(p.x) + (p.isBase ? 0 : dodge(s)), py = y(p.y) + (p.isBase ? 0 : laneY(s))
     if (!i) return `M ${px},${py}`
     return cats ? `H ${px} V ${py}` : `L ${px},${py}`
   }).join(' ')
@@ -155,14 +180,23 @@ export default function ResponseChart({ exp, colorOf, onOpenRun, onCompare }) {
             <text x={R} y={y(metric.threshold[0]) - 5} textAnchor="end" fontSize="10.5" fill="#8E463D">{metric.threshold[1]}</text></g>}
           {overlay && <line x1={x(0)} x2={x(0)} y1={T} y2={B} stroke="#17140F" strokeOpacity="0.35" />}
           {transitions.map(({ a, b }) => { const mx = (x(a.x) + x(b.x)) / 2; return <g key={`${a.x}-${b.x}`}><line x1={mx} x2={mx} y1={T - 8} y2={B} stroke="#17140F" strokeDasharray="3 3" /><text x={mx} y={T - 12} textAnchor="middle" fontSize="10.5" fill="#17140F">answer changes</text></g> })}
-          {series.map((s) => <path key={s.factor} d={linePath(s)} fill="none" stroke={overlay ? s.color : '#4A453D'} strokeWidth="2" strokeOpacity={overlay ? 0.9 : 0.55} />)}
-          {series.map((s) => s.points.map((p) => (
+          {shown.map((s) => <path key={s.factor} d={linePath(s)} fill="none" stroke={overlay ? s.color : '#4A453D'}
+            strokeWidth={overlay && hot === s.factor ? 3.5 : 2} strokeOpacity={overlay ? (dim(s) ? 0.12 : 0.9) : 0.55}
+            onMouseEnter={() => overlay && setHot(s.factor)} onMouseLeave={() => setHot(null)} style={{ cursor: overlay ? 'pointer' : undefined }} />)}
+          {shown.map((s) => s.points.filter((p) => !(overlay && p.isBase)).map((p) => (
             <g key={`${s.factor}-${p.run.run_index}-${p.x}`} onClick={() => setPick({ run: { ...p.run, margin: p.run.outcome?.margin }, label: `${SENSOR_LABEL[s.factor] || s.factor} ${fmtX(p.raw)}${p.isBase ? ' (baseline)' : ''}` })} style={{ cursor: 'pointer' }}>
-              <circle cx={x(p.x)} cy={y(p.y)} r={p.isBase ? 8 : 6} fill={pointColor(p, s)} stroke={p.isBase ? '#17140F' : '#FFFCF5'} strokeWidth={p.isBase ? 2.5 : 1.5}>
+              <Marker shape={overlay ? s.shape : 'circle'} cx={x(p.x) + dodge(s)} cy={y(p.y) + laneY(s)} r={p.isBase ? 8 : overlay && cats ? 4.5 : 6} fill={pointColor(p, s)}
+                stroke={p.isBase ? '#17140F' : overlay && colorBy !== 'series' ? s.color : '#FFFCF5'} strokeWidth={p.isBase ? 2.5 : overlay && colorBy !== 'series' ? 2 : 1.5}
+                opacity={dim(s) ? 0.15 : 1} onMouseEnter={() => overlay && setHot(s.factor)} onMouseLeave={() => setHot(null)}>
                 <title>{`${SENSOR_LABEL[s.factor] || s.factor} ${fmtX(p.raw)}${p.isBase ? ' (baseline)' : ''} → ${p.run.answer}, ${Math.round((p.run.confidence || 0) * 100)}%, ${p.run.review_decision === 'AUTO_RESOLVE' ? 'auto-resolve' : 'human review'}`}</title>
-              </circle>
+              </Marker>
             </g>
           )))}
+          {overlay && base && shown.length > 0 && (() => { const bp = shown[0].points.find((p) => p.isBase); return bp && (
+            <g onClick={() => setPick({ run: { ...base, margin: base.outcome?.margin }, label: 'Baseline (all readings as recorded)' })} style={{ cursor: 'pointer' }}>
+              <circle cx={x(bp.x)} cy={y(bp.y)} r={8} fill={colorBy === 'series' ? '#FFFCF5' : pointColor(bp, shown[0])} stroke="#17140F" strokeWidth={2.5}>
+                <title>{`Baseline → ${base.answer}, ${Math.round((base.confidence || 0) * 100)}%`}</title></circle>
+            </g>) })()}
           {!overlay && series[0]?.points.map((p) => <text key={`xl-${p.run.run_index}`} x={x(p.x)} y={B + 16} textAnchor="middle" fontSize="10.5" fill="#4A453D">{fmtX(p.raw)}</text>)}
           {overlay && [-40, -20, 0, 20, 40].filter((v) => v >= Math.min(...xs) - 1 && v <= Math.max(...xs) + 1).map((v) => <text key={v} x={x(v)} y={B + 16} textAnchor="middle" fontSize="10.5" fill="#4A453D">{v > 0 ? `+${v}` : v}%</text>)}
           <text x={(L + R) / 2} y={H - 8} textAnchor="middle" fontSize="11.5" fill="#17140F">{xTitle}</text>
@@ -170,9 +204,24 @@ export default function ResponseChart({ exp, colorOf, onOpenRun, onCompare }) {
       </div>
 
       <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-muted">
-        {overlay && series.map((s) => <span key={s.factor} className="inline-flex items-center gap-1.5"><span className="h-0.5 w-4" style={{ background: s.color }} />{SENSOR_LABEL[s.factor]}</span>)}
+        {overlay && series.map((s) => {
+          const off = hidden.has(s.factor)
+          return (
+            <button key={s.factor} type="button" aria-pressed={!off}
+              onClick={(e) => setHidden((h) => {
+                const n = new Set(h)
+                if (e.altKey || e.metaKey) return new Set(series.filter((o) => o.factor !== s.factor).map((o) => o.factor))   // ⌥/⌘-click: show only this one
+                off ? n.delete(s.factor) : n.add(s.factor); return n
+              })}
+              onMouseEnter={() => !off && setHot(s.factor)} onMouseLeave={() => setHot(null)}
+              className={cx('inline-flex items-center gap-1.5 rounded px-1 py-0.5 focus-ring hover:bg-well', off && 'opacity-40 line-through')}>
+              <svg width="22" height="12" aria-hidden><line x1="0" x2="22" y1="6" y2="6" stroke={s.color} strokeWidth="2" /><Marker shape={s.shape} cx={11} cy={6} r={4} fill={s.color} stroke="#FFFCF5" strokeWidth="1" /></svg>
+              <span className={cx(hot === s.factor && 'font-medium text-ink')}>{SENSOR_LABEL[s.factor]}</span>
+            </button>)
+        })}
+        {overlay && hidden.size > 0 && <button type="button" onClick={() => setHidden(new Set())} className="text-primary-700 underline underline-offset-2">show all</button>}
         <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-full border-2 border-ink" />baseline</span>
-        <span>Click a point for details.</span>
+        <span>{overlay ? 'Hover a sensor to highlight it; click it to hide or show (⌥-click: only that one). Click a point for details.' : 'Click a point for details.'}</span>
       </div>
 
       {pick && <RunCard run={pick.run} label={pick.label} colorOf={colorOf} baseIndex={base?.run_index} onCompare={(i) => onOpenRun?.(i)} onClose={() => setPick(null)} />}

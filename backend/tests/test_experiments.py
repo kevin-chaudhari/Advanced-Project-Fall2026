@@ -237,3 +237,22 @@ def test_trace_signal_for_unchecked_auto_approval(monkeypatch):
     sig = {s["id"]: s for s in ti.signals(snap)}
     assert "auto_no_second_check" not in sig
     assert "3 synthetic" in sig["double_check_synthetic"]["detail"]
+
+
+def test_snapshots_live_in_trace_db_and_migrate(tmp_path, monkeypatch):
+    """Step snapshots are stored next to the traces (shared via git), and old ones move out of the Lab DB."""
+    import sqlite3
+    from services import trace_insights as ti
+    monkeypatch.setattr(ex, "DB_PATH", str(tmp_path / "exp.db"))
+    monkeypatch.setenv("AGENT_TRACE_DB_PATH", str(tmp_path / "traces.db"))
+    with ex._conn() as c:              # an old-style snapshot in the Lab database
+        c.execute(ti._DDL)
+        c.execute("INSERT INTO trace_snapshots VALUES (?,?,?)", ("TR-old", "2026-01-01T00:00:00Z", '{"trace_id": "TR-old", "steps": []}'))
+    ti.init_tables()
+    assert ti.get_snapshot("TR-old")["trace_id"] == "TR-old"
+    with ex._conn() as c:
+        assert not c.execute("SELECT 1 FROM sqlite_master WHERE name='trace_snapshots'").fetchone()
+    ti.store_snapshot("q", {"harness": {"trace_id": "TR-new", "timeline": [], "evidence": [], "agents": {}}}, 8)
+    with sqlite3.connect(tmp_path / "traces.db") as c:
+        ids = {r[0] for r in c.execute("SELECT trace_id FROM trace_snapshots")}
+    assert ids == {"TR-old", "TR-new"}
