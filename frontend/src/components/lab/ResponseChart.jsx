@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { cx } from '../ui'
-import { RunCard } from './GridChart'
+import { RunCard, isOriginalBaseline } from './GridChart'
 
 /*
  * Response chart — Agent-Viz's "response curve" (factor value → final diagnosis as a step line),
@@ -9,8 +9,8 @@ import { RunCard } from './GridChart'
  * every control variable that was held constant.
  */
 
-const SENSOR_UNIT = { temperature: '°C', vibration: '', pressure: 'PSI', rpm: 'RPM', current: 'A', voltage: 'V', flow_rate: 'L/min' }
-const SENSOR_LABEL = { temperature: 'Temperature', vibration: 'Vibration', pressure: 'Pressure', rpm: 'Speed', current: 'Current', voltage: 'Voltage', flow_rate: 'Flow rate' }
+const SENSOR_UNIT = { all_sensors: '% change', joint: '% change', temperature: '°C', vibration: '', pressure: 'PSI', rpm: 'RPM', current: 'A', voltage: 'V', flow_rate: 'L/min' }
+const SENSOR_LABEL = { all_sensors: 'All sensors together', temperature: 'Temperature', vibration: 'Vibration', pressure: 'Pressure', rpm: 'Speed', current: 'Current', voltage: 'Voltage', flow_rate: 'Flow rate' }
 // one colour + one marker shape per sensor, so overlaid sensors stay apart (mid-tone, not bright)
 const SERIES = ['#3D6E8F', '#B0603A', '#4F8A5B', '#7A5C9E', '#B8902E', '#2F8A87', '#A3485D']
 const SHAPES = ['circle', 'square', 'triangle', 'diamond', 'triangleDown', 'pentagon', 'cross']
@@ -37,14 +37,13 @@ const Y_METRICS = {
   review: { label: 'Review decision', kind: 'cat', get: (r) => r.review_decision, cats: REVIEW },
   real_share: { label: 'Share of real evidence', kind: 'num', get: (r) => { const c = r.outcome?.evidence_composition; const t = c ? (c.real || 0) + (c.synthetic || 0) : 0; return t ? (c.real || 0) / t : null }, fmt: (v) => `${Math.round(v * 100)}%`, domain: [0, 1] },
   runner_up: { label: 'Runner-up diagnosis', kind: 'cat', get: (r) => r.outcome?.hypothesis_scores?.[1]?.label },
-  feedback: { label: 'Extra evidence rounds', kind: 'num', get: (r) => r.feedback_rounds, fmt: (v) => String(Math.round(v)) },
-  latency: { label: 'Time taken', kind: 'num', get: (r) => r.latency_ms, fmt: (v) => `${(v / 1000).toFixed(1)} s` },
 }
 
 const fmtX = (v) => (typeof v === 'number' ? Number(v).toLocaleString(undefined, { maximumFractionDigits: 3 }) : String(v))
 
 function baselineValue(base, factor) {
   if (!base) return null
+  if (factor === 'all_sensors' || factor === 'joint') return 0          // its values are already % changes from the baseline
   const sv = base.outcome?.sensor_view?.find((s) => s.sensor === factor)
   if (sv?.value != null) return sv.value
   if (factor === 'top_k' || factor === 'data_mode') return base.config?.[factor]
@@ -52,13 +51,19 @@ function baselineValue(base, factor) {
 }
 
 export default function ResponseChart({ exp, colorOf, onOpenRun, onCompare }) {
+  // labels, with the 'joint' series named after the readings that moved together
+  const LBL = useMemo(() => {
+    const names = (exp.spec?.factors?.joint_sensors || []).map((c) => SENSOR_LABEL[c] || c)
+    return { ...SENSOR_LABEL, joint: names.length ? `${names.join(' + ')} together` : 'Chosen sensors together' }
+  }, [exp])
   const done = useMemo(() => (exp.runs || []).filter((r) => r.status === 'done'), [exp])
-  const base = done.find((r) => r.is_baseline)
+  const base = done.find(isOriginalBaseline)                 // anchors the axes
+  const refIndex = done.find((r) => r.is_baseline)?.run_index  // the run everything is compared with
   const factors = useMemo(() => {
     const f = [...new Set(done.filter((r) => r.factor && !['all_readings', 'drop_evidence'].includes(r.factor)).map((r) => r.factor))]
     return f
   }, [done])
-  const sensorFactors = factors.filter((f) => SENSOR_LABEL[f])
+  const sensorFactors = factors.filter((f) => LBL[f])
   const [xKey, setXKey] = useState(() => (sensorFactors.length > 1 ? '__all' : factors[0] || ''))
   const [yKey, setYKey] = useState('answer')
   const [colorBy, setColorBy] = useState('answer')
@@ -78,10 +83,10 @@ export default function ResponseChart({ exp, colorOf, onOpenRun, onCompare }) {
       const pts = done.filter((r) => r.factor === f).map((r) => ({ run: r, raw: r.value }))
       if (base && bv != null) pts.push({ run: base, raw: bv, isBase: true })
       const numeric = pts.every((p) => typeof p.raw === 'number')
-      const withX = pts.map((p) => ({ ...p, x: overlay ? (bv ? ((p.raw - bv) / bv) * 100 : 0) : p.raw, y: metric.get(p.run) }))
+      const withX = pts.map((p) => ({ ...p, x: overlay ? (f === 'all_sensors' || f === 'joint' ? p.raw : bv ? ((p.raw - bv) / bv) * 100 : 0) : p.raw, y: metric.get(p.run) }))
         .filter((p) => p.y != null)
       withX.sort((a, b) => (numeric ? a.x - b.x : String(a.x).localeCompare(String(b.x))))
-      return { factor: f, color: SERIES[i % SERIES.length], shape: SHAPES[i % SHAPES.length], numeric, baseValue: bv, points: withX }
+      return { factor: f, color: f === 'all_sensors' || f === 'joint' ? '#17140F' : SERIES[i % SERIES.length], shape: SHAPES[i % SHAPES.length], numeric, baseValue: bv, points: withX }
     }).filter((s) => s.points.length)
   }, [done, base, xKey, overlay, sensorFactors, metric])
 
@@ -139,6 +144,9 @@ export default function ResponseChart({ exp, colorOf, onOpenRun, onCompare }) {
 
   // control variables held constant
   const varied = new Set(overlay ? sensorFactors : [xKey])
+  // a joint series moves several readings at once: none of them was held constant
+  if (varied.has('joint')) (exp.spec?.factors?.joint_sensors || []).forEach((c) => varied.add(c))
+  if (varied.has('all_sensors')) (base?.outcome?.sensor_view || []).forEach((v) => varied.add(v.sensor))
   const held = [
     ['Knowledge base', exp.spec?.dataset_type], ['Data source', varied.has('data_mode') ? null : exp.spec?.data_mode],
     ['Evidence retrieved (top_k)', varied.has('top_k') ? null : exp.spec?.top_k],
@@ -148,7 +156,7 @@ export default function ResponseChart({ exp, colorOf, onOpenRun, onCompare }) {
   ].filter(([, v]) => v != null && v !== '')
 
   if (!factors.length) return <p className="text-[12.5px] text-muted">No varied numeric factor in this experiment to chart.</p>
-  const xTitle = overlay ? 'change from the baseline reading (%)' : `${SENSOR_LABEL[xKey] || xKey.replace(/_/g, ' ')}${SENSOR_UNIT[xKey] ? ` (${SENSOR_UNIT[xKey]})` : ''}`
+  const xTitle = overlay ? 'change from the baseline reading (%)' : `${LBL[xKey] || xKey.replace(/_/g, ' ')}${SENSOR_UNIT[xKey] ? ` (${SENSOR_UNIT[xKey]})` : ''}`
 
   return (
     <div>
@@ -156,7 +164,7 @@ export default function ResponseChart({ exp, colorOf, onOpenRun, onCompare }) {
         <label className="inline-flex items-center gap-1.5 text-muted">X
           <select value={xKey} onChange={(e) => setXKey(e.target.value)} className="rounded-md border border-line bg-surface py-1 pl-2 pr-7 text-[12.5px] text-ink">
             {sensorFactors.length > 1 && <option value="__all">All sensors (% change)</option>}
-            {factors.map((f) => <option key={f} value={f}>{SENSOR_LABEL[f] || f.replace(/_/g, ' ')}</option>)}
+            {factors.map((f) => <option key={f} value={f}>{LBL[f] || f.replace(/_/g, ' ')}</option>)}
           </select></label>
         <label className="inline-flex items-center gap-1.5 text-muted">Y
           <select value={yKey} onChange={(e) => setYKey(e.target.value)} className="rounded-md border border-line bg-surface py-1 pl-2 pr-7 text-[12.5px] text-ink">
@@ -180,15 +188,15 @@ export default function ResponseChart({ exp, colorOf, onOpenRun, onCompare }) {
             <text x={R} y={y(metric.threshold[0]) - 5} textAnchor="end" fontSize="10.5" fill="#8E463D">{metric.threshold[1]}</text></g>}
           {overlay && <line x1={x(0)} x2={x(0)} y1={T} y2={B} stroke="#17140F" strokeOpacity="0.35" />}
           {transitions.map(({ a, b }) => { const mx = (x(a.x) + x(b.x)) / 2; return <g key={`${a.x}-${b.x}`}><line x1={mx} x2={mx} y1={T - 8} y2={B} stroke="#17140F" strokeDasharray="3 3" /><text x={mx} y={T - 12} textAnchor="middle" fontSize="10.5" fill="#17140F">answer changes</text></g> })}
-          {shown.map((s) => <path key={s.factor} d={linePath(s)} fill="none" stroke={overlay ? s.color : '#4A453D'}
+          {shown.map((s) => <path key={s.factor} d={linePath(s)} fill="none" stroke={overlay ? s.color : '#4A453D'} strokeDasharray={s.factor === 'all_sensors' || s.factor === 'joint' ? '6 3' : undefined}
             strokeWidth={overlay && hot === s.factor ? 3.5 : 2} strokeOpacity={overlay ? (dim(s) ? 0.12 : 0.9) : 0.55}
             onMouseEnter={() => overlay && setHot(s.factor)} onMouseLeave={() => setHot(null)} style={{ cursor: overlay ? 'pointer' : undefined }} />)}
           {shown.map((s) => s.points.filter((p) => !(overlay && p.isBase)).map((p) => (
-            <g key={`${s.factor}-${p.run.run_index}-${p.x}`} onClick={() => setPick({ run: { ...p.run, margin: p.run.outcome?.margin }, label: `${SENSOR_LABEL[s.factor] || s.factor} ${fmtX(p.raw)}${p.isBase ? ' (baseline)' : ''}` })} style={{ cursor: 'pointer' }}>
+            <g key={`${s.factor}-${p.run.run_index}-${p.x}`} onClick={() => setPick({ run: { ...p.run, margin: p.run.outcome?.margin }, label: `${LBL[s.factor] || s.factor} ${fmtX(p.raw)}${p.isBase ? ' (baseline)' : ''}` })} style={{ cursor: 'pointer' }}>
               <Marker shape={overlay ? s.shape : 'circle'} cx={x(p.x) + dodge(s)} cy={y(p.y) + laneY(s)} r={p.isBase ? 8 : overlay && cats ? 4.5 : 6} fill={pointColor(p, s)}
                 stroke={p.isBase ? '#17140F' : overlay && colorBy !== 'series' ? s.color : '#FFFCF5'} strokeWidth={p.isBase ? 2.5 : overlay && colorBy !== 'series' ? 2 : 1.5}
                 opacity={dim(s) ? 0.15 : 1} onMouseEnter={() => overlay && setHot(s.factor)} onMouseLeave={() => setHot(null)}>
-                <title>{`${SENSOR_LABEL[s.factor] || s.factor} ${fmtX(p.raw)}${p.isBase ? ' (baseline)' : ''} → ${p.run.answer}, ${Math.round((p.run.confidence || 0) * 100)}%, ${p.run.review_decision === 'AUTO_RESOLVE' ? 'auto-resolve' : 'human review'}`}</title>
+                <title>{`${LBL[s.factor] || s.factor} ${fmtX(p.raw)}${p.isBase ? ' (baseline)' : ''} → ${p.run.answer}, ${Math.round((p.run.confidence || 0) * 100)}%, ${p.run.review_decision === 'AUTO_RESOLVE' ? 'auto-resolve' : 'human review'}`}</title>
               </Marker>
             </g>
           )))}
@@ -216,7 +224,7 @@ export default function ResponseChart({ exp, colorOf, onOpenRun, onCompare }) {
               onMouseEnter={() => !off && setHot(s.factor)} onMouseLeave={() => setHot(null)}
               className={cx('inline-flex items-center gap-1.5 rounded px-1 py-0.5 focus-ring hover:bg-well', off && 'opacity-40 line-through')}>
               <svg width="22" height="12" aria-hidden><line x1="0" x2="22" y1="6" y2="6" stroke={s.color} strokeWidth="2" /><Marker shape={s.shape} cx={11} cy={6} r={4} fill={s.color} stroke="#FFFCF5" strokeWidth="1" /></svg>
-              <span className={cx(hot === s.factor && 'font-medium text-ink')}>{SENSOR_LABEL[s.factor]}</span>
+              <span className={cx(hot === s.factor && 'font-medium text-ink')}>{LBL[s.factor]}</span>
             </button>)
         })}
         {overlay && hidden.size > 0 && <button type="button" onClick={() => setHidden(new Set())} className="text-primary-700 underline underline-offset-2">show all</button>}
@@ -224,7 +232,7 @@ export default function ResponseChart({ exp, colorOf, onOpenRun, onCompare }) {
         <span>{overlay ? 'Hover a sensor to highlight it; click it to hide or show (⌥-click: only that one). Click a point for details.' : 'Click a point for details.'}</span>
       </div>
 
-      {pick && <RunCard run={pick.run} label={pick.label} colorOf={colorOf} baseIndex={base?.run_index} onCompare={(i) => onOpenRun?.(i)} onClose={() => setPick(null)} />}
+      {pick && <RunCard run={pick.run} label={pick.label} colorOf={colorOf} baseIndex={refIndex} onCompare={(i) => onOpenRun?.(i)} onClose={() => setPick(null)} />}
       {transitions.length > 0 && (
         <ul className="mt-2 flex flex-wrap gap-2">
           {transitions.map(({ a, b }) => (
@@ -242,7 +250,7 @@ export default function ResponseChart({ exp, colorOf, onOpenRun, onCompare }) {
         <div className="mt-1.5 flex flex-wrap gap-1.5">
           {held.map(([k, v]) => <span key={k} className={cx('rounded-md border border-line bg-surface px-1.5 py-0.5')}><span className="text-muted">{k}:</span> <span className="text-ink">{String(v)}</span></span>)}
         </div>
-        <p className="mt-1.5 text-[11.5px] text-muted">Everything above was the same in every run on this chart; only {overlay ? 'one sensor at a time' : (SENSOR_LABEL[xKey] || xKey)} changed. Confidence is a recorded system score, not a calibrated probability.</p>
+        <p className="mt-1.5 text-[11.5px] text-muted">Everything above was the same in every run on this chart; only {overlay ? 'one sensor at a time' : xKey === 'joint' || xKey === 'all_sensors' ? `${LBL[xKey].replace(/ together$/, '')} (together)` : (LBL[xKey] || xKey)} changed. Confidence is a recorded system score, not a calibrated probability.</p>
       </details>
     </div>
   )

@@ -7,7 +7,7 @@ import { AgentMatrix, AnswerChip, NotesList, ReadingsStrip, VerdictBanner, Compa
 import { useDiagnostics, DATASETS } from '../state/DiagnosticsContext'
 import { MultiCompare } from '../components/trace/InsightPanels'
 import ResponseChart from '../components/lab/ResponseChart'
-import GridChart from '../components/lab/GridChart'
+import GridChart, { RefContext, isOriginalBaseline } from '../components/lab/GridChart'
 import {
   cancelExperiment, compareExperimentRuns, createExperiment, deleteExperiment, getExperiment, listExperiments,
   planExperiment, pollExperiment, resumeExperiment,
@@ -79,6 +79,7 @@ function NewExperiment({ onCreated }) {
   const [planErr, setPlanErr] = useState(null)
   const [planning, setPlanning] = useState(false)
   const [sweep, setSweep] = useState({})          // sensor -> { on, text }
+  const [allShift, setAllShift] = useState({ on: false, text: '-40, -20, -10, 10, 20, 40', pick: null })   // chosen readings shifted by the same % (pick null = all)
   const [settings, setSettings] = useState({ modes: [], topk: '', drop: 0 })
   const [robust, setRobust] = useState({ tol: '', drop: 3 })
   const [grid, setGrid] = useState({ a: '', b: '', aText: '', bText: '' })
@@ -125,17 +126,22 @@ function NewExperiment({ onCreated }) {
 
   const factors = useMemo(() => {
     if (kind === 'sensor_sweep') {
-      return Object.fromEntries(Object.entries(sweep).filter(([, v]) => v.on).map(([k, v]) => [k, parseList(v.text)]).filter(([, v]) => v.length))
+      const f = Object.fromEntries(Object.entries(sweep).filter(([, v]) => v.on).map(([k, v]) => [k, parseList(v.text)]).filter(([, v]) => v.length))
+      const all = allShift.on ? parseList(allShift.text).filter((v) => v !== 0) : []
+      const inQ = Object.keys(plan?.readings || {})
+      const pick = (allShift.pick || inQ).filter((x) => inQ.includes(x))
+      if (!all.length || pick.length < 2) return f
+      return { ...f, all_pct: all, ...(pick.length < inQ.length ? { joint_sensors: pick } : {}) }
     }
     if (kind === 'grid') return grid.a && grid.b && grid.a !== grid.b ? { [grid.a]: parseList(grid.aText), [grid.b]: parseList(grid.bText) } : {}
     if (kind === 'robustness') return { ...(Number(robust.tol) ? { tolerance_pct: Number(robust.tol) } : {}), drop_evidence: Number(robust.drop) || 0 }
     return { data_mode: settings.modes, top_k: parseList(settings.topk), drop_evidence: Number(settings.drop) || 0 }
-  }, [kind, sweep, settings, robust])
+  }, [kind, sweep, settings, robust, allShift, plan])
 
   const runCount = useMemo(() => {
     if (kind === 'sensor_sweep') {
       const base = plan?.readings || {}
-      return 1 + Object.entries(factors).reduce((n, [s, vals]) => n + new Set(vals.filter((v) => base[s] == null || Math.abs(base[s] - v) > 1e-9)).size, 0)
+      return 1 + Object.entries(factors).reduce((n, [s, vals]) => n + (s === 'joint_sensors' ? 0 : new Set(vals.filter((v) => s === 'all_pct' || base[s] == null || Math.abs(base[s] - v) > 1e-9)).size), 0)
     }
     if (kind === 'grid') {
       if (!grid.a || !grid.b || grid.a === grid.b) return 0
@@ -158,7 +164,7 @@ function NewExperiment({ onCreated }) {
     setBusy(true); setError(null)
     try {
       const auto = kind === 'sensor_sweep'
-        ? `What-if: ${Object.keys(factors).map((s) => plan?.sensors.find((x) => x.sensor === s)?.label || s).join(', ')}`
+        ? `What-if: ${Object.keys(factors).map((s) => (s === 'joint_sensors' ? null : s === 'all_pct' ? (factors.joint_sensors ? `${factors.joint_sensors.map((j) => plan?.sensors.find((x) => x.sensor === j)?.label || j).join(' + ')} together` : 'all sensors together') : plan?.sensors.find((x) => x.sensor === s)?.label || s)).filter(Boolean).join(', ')}`
         : kind === 'robustness' ? 'Robustness check' : kind === 'grid' ? `Two sensors: ${plan?.sensors.find((x) => x.sensor === grid.a)?.label} × ${plan?.sensors.find((x) => x.sensor === grid.b)?.label}` : 'Pipeline settings'
       const r = await createExperiment({ name: name.trim() || auto, kind, question, dataset_type: dataset, data_mode: dataMode, top_k: 8, factors, source_trace_id: sourceTrace })
       onCreated(r.experiment_id)
@@ -244,6 +250,39 @@ function NewExperiment({ onCreated }) {
                   </tbody>
                 </table>
               )}
+              {plan && (() => {
+                const inQ = plan.sensors.filter((x) => x.in_question)
+                const n = inQ.length
+                const pick = (allShift.pick || inQ.map((x) => x.sensor)).filter((x) => inQ.some((y) => y.sensor === x))
+                const toggle = (k) => setAllShift((a) => {
+                  const cur = a.pick || inQ.map((x) => x.sensor)
+                  return { ...a, pick: cur.includes(k) ? cur.filter((x) => x !== k) : [...cur, k] }
+                })
+                return (
+                  <div className={cx('space-y-2 border-t border-line px-3 py-2.5 text-[12.5px]', !allShift.on && 'text-muted')}>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-ink">
+                        <input type="checkbox" className="accent-primary-700" disabled={n < 2} checked={allShift.on && n >= 2} onChange={(e) => setAllShift((a) => ({ ...a, on: e.target.checked }))} />
+                        Also change several readings together, by
+                      </label>
+                      <input value={allShift.text} disabled={!allShift.on || n < 2} onChange={(e) => setAllShift((a) => ({ ...a, text: e.target.value }))} aria-label="Percent changes applied to the chosen readings at once"
+                        className="input w-56 py-1 text-[12.5px] tabular-nums disabled:opacity-60" />
+                      <span className="text-[11.5px] text-muted">% — one run per value{n < 2 ? ' (needs at least two readings in the question)' : ''}</span>
+                    </div>
+                    {allShift.on && n >= 2 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="mr-1 text-[11.5px] text-muted">Readings that move together:</span>
+                        {inQ.map((x) => {
+                          const on = pick.includes(x.sensor)
+                          return <button key={x.sensor} type="button" aria-pressed={on} onClick={() => toggle(x.sensor)}
+                            className={cx('rounded-md border px-2 py-0.5 text-[12px] focus-ring', on ? 'border-ink bg-ink text-canvas' : 'border-line bg-surface text-muted hover:bg-well')}>{x.label}</button>
+                        })}
+                        <button type="button" onClick={() => setAllShift((a) => ({ ...a, pick: null }))} className="ml-1 text-[11.5px] text-primary-700 underline underline-offset-2">all</button>
+                        <span className={cx('text-[11.5px]', pick.length < 2 ? 'text-warning-700' : 'text-muted')}>
+                          {pick.length < 2 ? 'pick at least two' : `${pick.length} of ${n} move each run; the rest stay at their reading`}</span>
+                      </div>)}
+                  </div>)
+              })()}
             </div>
           )}
 
@@ -325,22 +364,25 @@ function ExperimentView({ id, onChanged }) {
   const [sp, setSp] = useSearchParams()
   const selected = useMemo(() => (sp.get('sel') || '').split(',').filter(Boolean).map(Number), [sp])
   const view = sp.get('view') || 'sweeps'
+  const refParam = sp.get('ref') != null && sp.get('ref') !== '' ? Number(sp.get('ref')) : null   // compare against this run instead of the baseline
   // switching tab adds a history entry (browser Back returns to the previous tab); ticking runs does not
   const update = (patch) => setSp((p) => { const n = new URLSearchParams(p); Object.entries(patch).forEach(([k, v]) => (v == null || v === '' ? n.delete(k) : n.set(k, v))); return n },
-    { replace: !('view' in patch) || (patch.view || 'sweeps') === view })
+    { replace: 'ref' in patch ? false : !('view' in patch) || (patch.view || 'sweeps') === view })
   const setSelected = (v) => update({ sel: (typeof v === 'function' ? v(selected) : v).join(',') })
   const setView = (v) => update({ view: v === 'sweeps' ? null : v, from: null })
+  // compare against another run (null = back to the original baseline); clears ticked runs, keeps the tab
+  const setRef = (i) => update({ ref: i == null || i === exp?.reference?.original_baseline_index ? null : i, sel: null })
   // a new tab starts at its top (the previous tab may have been scrolled far down)
   useEffect(() => { const sec = document.getElementById('lab-tabs')?.parentElement; if (sec && sec.getBoundingClientRect().top < 0) sec.scrollIntoView({ block: 'start' }) }, [view])
   const [compare, setCompare] = useState(null)
   const [highlight, setHighlight] = useState(null)
   const timer = useRef(null)
 
-  const load = useCallback(() => getExperiment(id).then((e) => { setExp(e); setError(null); return e }).catch((e) => { setError(errText(e)); return null }), [id])
+  const load = useCallback(() => getExperiment(id, false, refParam).then((e) => { setExp(e); setError(null); return e }).catch((e) => { setError(errText(e)); return null }), [id, refParam])
 
   // full load once; while running, poll the cheap progress endpoint (retrying on errors), then load in full
   useEffect(() => {
-    setExp(null); setCompare(null)
+    setExp((x) => (x && x.experiment_id === id ? x : null)); setCompare(null)   // switching the reference keeps the page in place
     let live = true
     load().then((e) => {
       if (!live || !e || !(e.status === 'running' || e.status === 'queued')) return
@@ -376,7 +418,8 @@ function ExperimentView({ id, onChanged }) {
       const r = await createExperiment({
         name: `Refine ${f.label.toLowerCase()} ${fmt(lo)}–${fmt(hi)}`, kind: 'sensor_sweep', question: exp.spec.question,
         dataset_type: exp.spec.dataset_type, data_mode: exp.spec.data_mode, top_k: exp.spec.top_k ?? 8,
-        factors: { [f.factor]: values }, source_trace_id: exp.source_trace_id || undefined,
+        factors: f.factor === 'joint' ? { all_pct: values, joint_sensors: exp.spec.factors?.joint_sensors }
+          : { [f.factor === 'all_sensors' ? 'all_pct' : f.factor]: values }, source_trace_id: exp.source_trace_id || undefined,
         parent_experiment_id: exp.experiment_id,
       })
       onChanged?.()
@@ -394,6 +437,7 @@ function ExperimentView({ id, onChanged }) {
   const reps = a.ready ? a.representative_runs : []
 
   return (
+    <RefContext.Provider value={{ active: !!exp.reference, setRef: exp.status === 'done' ? setRef : null }}>
     <div className="mx-auto max-w-[1280px] px-4 sm:px-6 py-4 space-y-3">
       {exp.spec.parent_experiment && (
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-primary-100 bg-primary-50 px-3 py-2 text-[12.5px]">
@@ -419,7 +463,7 @@ function ExperimentView({ id, onChanged }) {
           </div>
         </div>
         <p className="mt-0.5 text-[12.5px] leading-snug text-muted line-clamp-2" title={exp.spec.question}>{exp.spec.question}</p>
-        {exp.runs?.find((r) => r.is_baseline)?.outcome?.sensor_view && <div className="mt-1.5"><ReadingsStrip sensorView={exp.runs.find((r) => r.is_baseline).outcome.sensor_view} /></div>}
+        {exp.runs?.find(isOriginalBaseline)?.outcome?.sensor_view && <div className="mt-1.5"><ReadingsStrip sensorView={exp.runs.find(isOriginalBaseline).outcome.sensor_view} /></div>}
         <div className="mt-2 flex items-center gap-3">
           <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-well"><div className={cx('h-full rounded-full transition-[width] duration-500', exp.status === 'done' ? 'bg-success-500' : 'bg-primary-500')} style={{ width: `${doneFrac * 100}%` }} /></div>
           <span className="whitespace-nowrap text-[12px] tabular-nums text-muted">
@@ -431,13 +475,19 @@ function ExperimentView({ id, onChanged }) {
         {error && <p role="alert" className="mt-2 text-[12.5px] text-danger-700">{error}</p>}
       </header>
 
+      {exp.reference && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-primary-500/50 bg-primary-50 px-3 py-2 text-[12.5px]">
+          <span className="text-ink">Comparing every run against <b>{exp.reference.label}</b> (<AnswerChip answer={exp.reference.answer} color={colorOf(exp.reference.answer)} />) instead of the original baseline.</span>
+          <span className="text-muted">Nothing was re-run; the analysis is recomputed. Sensor axes stay on the original readings{exp.kind === 'robustness' ? '; the robustness verdict is hidden because it applies to the original baseline only' : ''}.</span>
+          <button type="button" onClick={() => setRef(null)} className="ml-auto font-medium text-primary-700 underline underline-offset-2">← Back to the original baseline</button>
+        </div>)}
       {!a.ready ? <p className="text-[13px] text-muted flex items-center gap-2"><Loader2 size={14} className="animate-spin" />Waiting for the first run…</p> : (
         <>
           {(exp.verdict || a.verdict) && <VerdictBanner verdict={exp.verdict || a.verdict} caveats={a.caveats} notes={a.notes} />}
           {!(exp.verdict || a.verdict) && a.notes?.length > 0 && <div className="rounded-lg border border-warning-100 bg-warning-50 px-3 py-2"><NotesList notes={a.notes} /></div>}
           <section className="flex flex-wrap items-stretch gap-x-6 gap-y-2 rounded-lg border border-line bg-surface px-4 py-2.5 text-[12.5px]">
             <div className="min-w-0">
-              <p className="eyebrow">Baseline</p>
+              <p className="eyebrow">{exp.reference ? 'Reference run' : 'Baseline'}</p>
               {a.baseline ? <div className="flex items-center gap-2"><AnswerChip answer={a.baseline.answer} color={colorOf(a.baseline.answer)} className="text-[13.5px] font-semibold" />
                 <span className="tabular-nums text-muted">{Math.round((a.baseline.confidence || 0) * 100)}%</span><ReviewDecision decision={a.baseline.review_decision} variant="inline" /></div>
                 : <p className="text-muted">Not finished</p>}
@@ -498,6 +548,7 @@ function ExperimentView({ id, onChanged }) {
         </div>
       </section>
     </div>
+    </RefContext.Provider>
   )
 }
 

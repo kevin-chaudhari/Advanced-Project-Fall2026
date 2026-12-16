@@ -117,8 +117,11 @@ def build_router(get_runtime: Callable[[], Any]) -> APIRouter:
         return {"items": ex.list_experiments(limit, source_trace_id, kind)}
 
     @router.get("/{exp_id}")
-    async def get_one(exp_id: str, light: bool = False):
-        out = ex.get_experiment(exp_id, _embedder_id(), light=light)
+    async def get_one(exp_id: str, light: bool = False, ref: Optional[int] = None):
+        try:
+            out = ex.get_experiment(exp_id, _embedder_id(), light=light, ref=ref)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
         if not out:
             raise HTTPException(status_code=404, detail="Experiment not found")
         return out

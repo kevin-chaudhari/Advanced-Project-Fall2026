@@ -238,7 +238,32 @@ def design_runs(kind: str, spec: Dict[str, Any]) -> List[Dict[str, Any]]:
                         "overrides": overrides, "config": config, "drop_rank": drop_rank})
 
     if kind == "sensor_sweep":
+        # optional: several readings shifted by the same % in one run (a hotter motor that also draws more
+        # current, a drifting supply, a mis-calibrated logger) — one run per %. `joint_sensors` picks which
+        # readings move together; left out (or every reading) = all of them.
+        all_pct = factors.get("all_pct") or []
+        chosen = list(dict.fromkeys(factors.get("joint_sensors") or readings.keys()))
+        if all_pct:
+            missing = [c for c in chosen if c not in readings]
+            if missing:
+                raise ValueError(f"to shift a sensor together with others it must have a reading in the question: {', '.join(missing)}")
+            if len(chosen) < 2:
+                raise ValueError("shifting sensors together needs at least two of them")
+        every = set(chosen) == set(readings)
+        joint_factor = "all_sensors" if every else "joint"
+        who = "All sensors" if every else " + ".join(SENSOR_SPECS[c]["label"] for c in chosen)
+        who_short = "All" if every else "+".join(SHORT[c] for c in chosen)
+        for pct in dict.fromkeys(float(x) for x in all_pct):
+            if not -90 <= pct <= 300:
+                raise ValueError("a joint shift must be between −90% and +300%")
+            if abs(pct) < 1e-9:
+                continue
+            ov = {c: round(readings[c] * (1 + pct / 100), SENSOR_SPECS[c]["decimals"]) for c in chosen}
+            sign = "+" if pct > 0 else "−"
+            add(joint_factor, pct, f"{who} {sign}{abs(pct):g}% together", f"{who_short} {sign}{abs(pct):g}%", "joint_sweep", overrides=ov)
         for sensor, values in factors.items():
+            if sensor in ("all_pct", "joint_sensors"):
+                continue
             if sensor not in SENSOR_SPECS:
                 raise ValueError(f"Unknown sensor '{sensor}'")
             for v in dict.fromkeys(round(float(x), SENSOR_SPECS[sensor]["decimals"]) for x in values):
@@ -670,7 +695,12 @@ def _load_runs(exp_id: str) -> List[Dict[str, Any]]:
     } for r in rows]
 
 
-def get_experiment(exp_id: str, embedder_id: Optional[str] = None, light: bool = False) -> Optional[Dict[str, Any]]:
+def get_experiment(exp_id: str, embedder_id: Optional[str] = None, light: bool = False,
+                   ref: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """``ref``: compare every run against this run instead of the baseline. Nothing is re-run or stored —
+    the analysis is recomputed around the chosen run. The original baseline still anchors the sensor axes
+    (the runs were designed around its readings), and the robustness verdict is withheld (it is defined
+    for the original diagnosis only)."""
     with _conn() as c:
         exp = _exp_row(c, exp_id)
     if not exp:
@@ -691,10 +721,25 @@ def get_experiment(exp_id: str, embedder_id: Optional[str] = None, light: bool =
         return out
     done = [r for r in runs if r["status"] == "done"]
     baseline = next((r for r in runs if r["is_baseline"] and r["status"] == "done"), None)
+    anchor = baseline
+    reference = next((r for r in done if r["run_index"] == ref), None) if ref is not None else None
+    if ref is not None and reference is None:
+        raise ValueError(f"run {ref} is not a finished run of this experiment")
+    if reference is not None and reference is not baseline:
+        for r in runs:                       # 'is_baseline' now means "the run everything is compared with"
+            r["is_original_baseline"] = r["is_baseline"]
+            r["is_baseline"] = r is reference
+        baseline = reference
+        out["reference"] = {"run_index": reference["run_index"], "label": reference["label"], "short": reference["short"],
+                            "answer": reference["answer"], "original_baseline_index": anchor["run_index"] if anchor else None}
     out["runs"] = [{**{k: v for k, v in r.items() if k != "steps"},
                     "check": run_check(r) if r["status"] == "done" else None} for r in runs]
     out["analysis"] = analyse(done, baseline, embedder_id or out["versions"].get("embedder"), exp["kind"], spec,
-                              finished=exp["status"] == "done", failed=out["progress"]["failed"])
+                              finished=exp["status"] == "done", failed=out["progress"]["failed"], anchor=anchor)
+    if out.get("reference"):                 # verdicts belong to the original baseline only
+        out["analysis"]["verdict"] = None
+        out["verdict"] = None
+        return out
     live = out["analysis"].get("verdict")
     if out["verdict"] is not None and live and out["verdict"].get("v") != VERDICT_VERSION and exp["status"] == "done":
         # recorded under older rules: keep the record, show the verdict under the current rules
@@ -715,7 +760,12 @@ def freeze_verdict(exp_id: str) -> None:
 
 # ─── Analysis ────────────────────────────────────────────────────────────────
 
-FACTOR_LABEL = {"drop_evidence": "Leave out cited evidence", "top_k": "Evidence records retrieved (top_k)", "data_mode": "Data source"}
+def _joint_label(spec: Dict[str, Any]) -> str:
+    names = [SENSOR_SPECS[c]["label"] for c in ((spec.get("factors") or {}).get("joint_sensors") or []) if c in SENSOR_SPECS]
+    return f"{' + '.join(names)} together (% change)" if names else "Chosen sensors together (% change)"
+
+
+FACTOR_LABEL = {"all_sensors": "All sensors together (% change)", "joint": "Chosen sensors together (% change)", "drop_evidence": "Leave out cited evidence", "top_k": "Evidence records retrieved (top_k)", "data_mode": "Data source"}
 LINK_LIFT = 0.25       # "linked" only if a decision group reaches its answer this much more often than all runs do
 MIN_GROUP = 2          # a step decision seen in a single run says nothing about the answer
 
@@ -737,9 +787,10 @@ def _answer_link(items: List[Tuple[Dict[str, Any], Dict[str, Any]]], n_answers: 
 
 def analyse(done: List[Dict[str, Any]], baseline: Optional[Dict[str, Any]], embedder_id: Optional[str],
             kind: str = "sensor_sweep", spec: Optional[Dict[str, Any]] = None, finished: bool = True,
-            failed: int = 0) -> Dict[str, Any]:
+            failed: int = 0, anchor: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     if not done:
         return {"ready": False}
+    anchor = anchor or baseline          # the run whose readings place every sweep on its axis
     spec = spec or {}
     answers = Counter(r["answer"] or "Unknown" for r in done)
     reviews = Counter(r["review_decision"] or "Unknown" for r in done)
@@ -751,13 +802,13 @@ def analyse(done: List[Dict[str, Any]], baseline: Optional[Dict[str, Any]], embe
     for r in done:
         if r["factor"] and r["factor"] not in ("all_readings", "grid"):
             factors[r["factor"]].append(r)
-    base_readings = parse_readings(baseline["question"]) if baseline else {}
+    base_readings = parse_readings(anchor["question"]) if anchor else {}
     factor_summaries = []
     for f, group in factors.items():
         pts = list(group)
-        base_value = base_readings.get(f) if f in SENSOR_SPECS else (baseline["config"].get(f) if baseline and f in ("data_mode", "top_k") else None)
-        if baseline and base_value is not None:
-            pts.append({**baseline, "value": base_value})
+        base_value = 0.0 if f in ("all_sensors", "joint") else base_readings.get(f) if f in SENSOR_SPECS else (anchor["config"].get(f) if anchor and f in ("data_mode", "top_k") else None)
+        if anchor and base_value is not None and anchor not in group:
+            pts.append({**anchor, "value": base_value})
         numeric = all(isinstance(p["value"], (int, float)) for p in pts)
         pts.sort(key=lambda p: (p["value"] if numeric else str(p["value"])))
         transitions = [{"from_value": a["value"], "to_value": b["value"], "from_answer": a["answer"], "to_answer": b["answer"]}
@@ -766,7 +817,7 @@ def analyse(done: List[Dict[str, Any]], baseline: Optional[Dict[str, Any]], embe
         review_flips = [p for p in group if baseline and p["review_decision"] != baseline["review_decision"]]
         confs = [p["confidence"] or 0 for p in pts]
         factor_summaries.append({
-            "factor": f, "label": SENSOR_SPECS[f]["label"] if f in SENSOR_SPECS else FACTOR_LABEL.get(f, f.replace("_", " ")), "is_sensor": f in SENSOR_SPECS,
+            "factor": f, "label": SENSOR_SPECS[f]["label"] if f in SENSOR_SPECS else _joint_label(spec) if f == "joint" else FACTOR_LABEL.get(f, f.replace("_", " ")), "is_sensor": f in SENSOR_SPECS,
             "decimals": SENSOR_SPECS[f]["decimals"] if f in SENSOR_SPECS else None,
             "unit": _unit(f) if f in SENSOR_SPECS else "", "numeric": numeric, "baseline_value": base_value,
             "run_count": len(group), "answer_flips": len(flips), "review_flips": len(review_flips),
@@ -863,7 +914,8 @@ def analyse(done: List[Dict[str, Any]], baseline: Optional[Dict[str, Any]], embe
             "cells": [sig_index[j].get(mine[d["key"]]) if d["key"] in mine else None for j, d in enumerate(divergence)]})
 
     notes = check_notes(done, baseline, checks)
-    stability = confidence_stability(done, baseline, spec.get("bands") or {}) if kind == "robustness" else None
+    original = anchor is baseline        # False when comparing against another run: robustness results don't apply
+    stability = confidence_stability(done, baseline, spec.get("bands") or {}) if kind == "robustness" and original else None
     if stability:
         notes += stability["notes"]
 
@@ -902,7 +954,8 @@ def analyse(done: List[Dict[str, Any]], baseline: Optional[Dict[str, Any]], embe
         "caveats": caveats, "embedder": embedder_id, "notes": notes, "confidence_stability": stability,
         "flagged_runs": {str(i): c for i, c in checks.items() if c["auto_no_check"] or c["synthetic_only"]},
         "agents": agent_divergence(done, baseline),
-        "verdict": robustness_verdict(done, baseline, finished, failed, checks, stability) if kind == "robustness" else None,
+        "original_baseline_answer": anchor["answer"] if anchor else None,   # keeps answer colours stable when the reference changes
+        "verdict": robustness_verdict(done, baseline, finished, failed, checks, stability) if kind == "robustness" and original else None,
         "grid": grid_summary(done, baseline, spec.get("grid_axes")) if kind == "grid" else None,
     }
 
@@ -1054,7 +1107,7 @@ def grid_summary(done: List[Dict[str, Any]], baseline: Optional[Dict[str, Any]],
     for r in done:
         if r["factor"] == "grid" and isinstance(r["value"], list):
             key = (float(r["value"][0]), float(r["value"][1]))
-        elif r["is_baseline"]:
+        elif r.get("is_original_baseline", r["is_baseline"]):
             rd = parse_readings(r["question"])
             key = (rd.get(fx), rd.get(fy))
         else:

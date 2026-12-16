@@ -1,4 +1,9 @@
-import { useState } from 'react'
+import { createContext, useContext, useState } from 'react'
+
+/** Which run the experiment is being compared against; RunCard offers to switch it. */
+export const RefContext = createContext({ active: false, setRef: null })
+/** the run that places sweeps on their axis: the original baseline, even while another run is the reference */
+export const isOriginalBaseline = (r) => (r?.is_original_baseline === undefined ? !!r?.is_baseline : !!r.is_original_baseline)
 import { cx } from '../ui'
 
 /*
@@ -86,6 +91,7 @@ export default function GridChart({ grid, colorOf, onOpenRun }) {
 }
 
 export function RunCard({ run, label, colorOf, onCompare, onClose, baseIndex }) {
+  const { active, setRef } = useContext(RefContext)
   if (!run) return null
   return (
     <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-ink/30 bg-surface px-3 py-2 text-[12.5px]">
@@ -95,7 +101,9 @@ export function RunCard({ run, label, colorOf, onCompare, onClose, baseIndex }) 
       <span className="text-muted">{run.review_decision === 'AUTO_RESOLVE' ? 'auto-resolve' : 'human review'}</span>
       {run.margin != null && <span className="text-muted">lead {run.margin.toFixed(2)}</span>}
       <span className="ml-auto flex items-center gap-2">
-        {run.run_index !== baseIndex && <button type="button" onClick={() => onCompare(run.run_index)} className="btn-primary py-1 text-[12px]">Compare with baseline</button>}
+        {run.run_index !== baseIndex && <button type="button" onClick={() => onCompare(run.run_index)} className="btn-primary py-1 text-[12px]">Compare with {active ? 'reference' : 'baseline'}</button>}
+        {run.run_index !== baseIndex && setRef && <button type="button" onClick={() => setRef(run.run_index)} className="btn-ghost border border-line py-1 text-[12px]"
+          title="Recompute the whole analysis with this run as the point of comparison (nothing is re-run)">Use as reference</button>}
         {run.trace_id && <a href={`/traces/${run.trace_id}`} className="font-medium text-primary-700 underline underline-offset-2">Open trace</a>}
         <button type="button" onClick={onClose} aria-label="Close" className="text-muted hover:text-ink">✕</button>
       </span>

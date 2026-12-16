@@ -54,7 +54,7 @@ export const planExperiment = async (question, datasetType = 'afrb', dataMode = 
 export const createExperiment = async (body) => (await api.post('/experiments', body)).data
 export const listExperiments = async (limit = 50, filters = {}) => (await api.get('/experiments', { params: { limit, ...filters } })).data
 /** light=true: status and progress only (cheap enough to poll) */
-export const getExperiment = async (id, light = false) => (await api.get(`/experiments/${id}`, { params: light ? { light: true } : {} })).data
+export const getExperiment = async (id, light = false, ref = null) => (await api.get(`/experiments/${id}`, { params: { ...(light ? { light: true } : {}), ...(ref != null ? { ref } : {}) } })).data
 export const compareExperimentRuns = async (id, a, b) => (await api.get(`/experiments/${id}/compare`, { params: { a, b } })).data
 export const cancelExperiment = async (id) => (await api.post(`/experiments/${id}/cancel`)).data
 export const resumeExperiment = async (id) => (await api.post(`/experiments/${id}/resume`)).data
