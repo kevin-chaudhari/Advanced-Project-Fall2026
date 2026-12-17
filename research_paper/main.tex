@@ -37,9 +37,14 @@
 \title{Mission Control for Agentic AI: An Observability Framework for Human Oversight of Autonomous Multi-Agent Systems}
 
 \author{\IEEEauthorblockN{Kevinkumar Chaudhari}
-\IEEEauthorblockA{Department of Computer Science, Stony Brook University\\
-Stony Brook, NY, USA\\
-M.S. in Computer Science --- Advanced Project, Fall 2026}}
+\IEEEauthorblockA{Department of Computer Science\\
+Stony Brook University, Stony Brook, NY, USA\\
+M.S. in Computer Science}
+\and
+\IEEEauthorblockN{Smit Dhandhukia}
+\IEEEauthorblockA{Department of Data Science\\
+Stony Brook University, Stony Brook, NY, USA\\
+M.S. in Data Science}}
 
 \maketitle
 \thispagestyle{plain}
@@ -62,7 +67,7 @@ Four problems recur. First, \emph{hallucination}: generated text can contain flu
 
 Industrial fault diagnosis is a suitable application for studying these problems. It is evidence-rich (multichannel sensor readings and historical cases), it has a well-defined label space of failure modes~\cite{jardine2006review,lei2020ifd}, it contains genuinely ambiguous cases (e.g., bearing wear versus rotor imbalance), and errors have operational cost, so a human must remain accountable for the final call~\cite{shneiderman2020hcai,parasuraman1997automation}.
 
-\sys{} is the author's Fall 2026 advanced project. It treats observability as a first-class requirement of an agentic system and pairs it with an evidence-first diagnostic harness. The contributions documented in this paper, all verified against the repository's \code{main} branch~\cite{repo}, are:
+\sys{} is our Fall 2026 advanced project. It treats observability as a first-class requirement of an agentic system and pairs it with an evidence-first diagnostic harness. The contributions documented in this paper, all verified against the repository's \code{main} branch~\cite{repo}, are:
 \begin{enumerate}
 \item A \textbf{deterministic orchestration harness} around six cooperating agents in which evidence checking, targeted retrieval, claim validation, confidence and the review gate are explicit code rather than additional LLM agents (Sections~\ref{sec:arch}--\ref{sec:agents}).
 \item A \textbf{multi-stage RAG pipeline} whose output is a set of identified evidence objects with \REAL/\SYN{} provenance that agents must cite (Section~\ref{sec:rag}).
@@ -71,7 +76,7 @@ Industrial fault diagnosis is a suitable application for studying these problems
 \item A \textbf{five-view operator interface} built on these records (Section~\ref{sec:ui}), and a \textbf{reproducible benchmark} with honest caveats (Sections~\ref{sec:data}--\ref{sec:results}).
 \end{enumerate}
 
-\textit{Authorship and provenance.} The \code{main} branch history contains 18 commits by the author (two Git identities) between 30 September and 15 December 2026 and two commits by a collaborator, Karan Jain, merged as pull request \#2 from the \code{experiment-lab} branch; those two commits added the Experiment Lab and Fleet-analytics pages, trace insights, the robustness check and the reviewer approve/reject panel, which this paper mentions but does not claim as the author's work. The AgentTrace semantic conventions are adapted, as the repository documents, from the IBM\_Project2 AgentTrace layer~\cite{ibmproject2}. The first commit already contains most of the harness, so the Git history does not reveal earlier development steps; we therefore describe the system as it exists on \code{main} (commit \code{aac0ef3}) rather than its development history.
+\textit{Authorship and provenance.} The \code{main} branch history contains 18 commits by Kevinkumar Chaudhari (two Git identities) between 30 September and 15 December 2026 and two commits by a collaborator, Karan Jain, merged as pull request \#2 from the \code{experiment-lab} branch; those two commits added the Experiment Lab and Fleet-analytics pages, trace insights, the robustness check and the reviewer approve/reject panel, which this paper mentions but does not claim as the authors' work. The AgentTrace semantic conventions are adapted, as the repository documents, from the IBM\_Project2 AgentTrace layer~\cite{ibmproject2}. The first commit already contains most of the harness, so the Git history does not reveal earlier development steps; we therefore describe the system as it exists on \code{main} (commit \code{aac0ef3}) rather than its development history.
 
 %=====================================================================
 \section{Background and Related Work}
@@ -656,7 +661,7 @@ Fig.~\ref{fig:stack} summarises the verified dependencies (\code{backend/require
 \sys{} addresses a practical gap in agentic AI: multi-agent systems decide through conversation, but people who must answer for those decisions usually cannot see the conversation, the evidence each agent actually used, or why a case was or was not escalated. The system combines a six-agent industrial fault-diagnosis council with a deterministic harness---multi-stage retrieval with provenance-labelled evidence, a collaborative council based on log-linear pooling that cannot inflate confidence, adversarial verification with targeted feedback, claim validation, factor-based confidence and an explicit review gate---and with AgentTrace, an append-only trace model that records messages and their observed deliveries, evidence from retrieval to verification, hypothesis states, score changes and code versions, exposed through an API and a five-view interface. On the repository's 246-case benchmark without an LLM, the harness raised diagnostic accuracy from 25.6\% to 94.3\%, held-out real accuracy from 14.3\% to 94.3\% and retrieval hit@5 from 17.9\% to 96.1\%, and reduced unsupported numeric claims from 24.7\% to 0\%; an independent re-run of the current code reproduced these results closely and showed that the collaborative council trades auto-resolution for safety. These results characterise the deterministic evidence engine on a modest benchmark, not deployed industrial accuracy. The broader lesson is architectural: autonomy in multi-agent systems is easier to trust when agents propose, code verifies and escalates, and every step leaves an inspectable record.
 
 \section*{Acknowledgment}
-The author thanks Karan Jain for the Experiment Lab, Fleet analytics, trace-insight and review-panel contributions merged from the \code{experiment-lab} branch.
+The authors thank Karan Jain for the Experiment Lab, Fleet analytics, trace-insight and review-panel contributions merged from the \code{experiment-lab} branch.
 
 \balance
 \bibliographystyle{IEEEtran}

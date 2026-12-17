@@ -5,7 +5,9 @@ IEEE-style conference paper documenting the `main` branch of this repository.
 | File | What it is |
 |---|---|
 | `Mission_Control_for_Agentic_AI_Research_Paper.pdf` | compiled paper (two-column IEEE conference format) |
-| `main.tex` | LaTeX source |
+| `main.tex` | LaTeX source of the paper version |
+| `Mission_Control_for_Agentic_AI_Project_Report.pdf` | project-report version: single column, title page with both authors, table of contents, no related-work section and no references |
+| `report.tex` | LaTeX source of the report version (no BibTeX step needed) |
 | `references.bib` | bibliography (IEEE style via `IEEEtran.bst`) |
 | `IEEEtran.cls`, `IEEEtran.bst` | IEEEtran v1.8b class and BibTeX style, unmodified copies from the CTAN package (LPPL) |
 | `figures/` | all diagrams and charts used by the paper (vector PDF) |
@@ -26,6 +28,8 @@ pdflatex main.tex
 ```
 
 The output is `main.pdf`; it is distributed as `Mission_Control_for_Agentic_AI_Research_Paper.pdf`.
+
+Report version: run `pdflatex report.tex` three times (for the table of contents and cross-references).
 Packages used: `cite, amsmath, amssymb, graphicx, booktabs, multirow, array, algorithm, algpseudocode,
 xcolor, url, hyperref, balance, hyphenat` (all in standard TeX Live).
 
@@ -82,6 +86,6 @@ open each page, and replace the files.
 ## Provenance of the numbers in the paper
 
 * Headline benchmark numbers: `backend/evaluation/results/*.json` (committed with the first commit).
-* Re-run numbers: our own runs of commit `aac0ef3` described in Section X of the paper.
+* Re-run numbers: our own runs of commit `aac0ef3` described in the dataset/methodology section.
 * AgentTrace statistics: the 73 traces in the committed `backend/data/analysis_store.db`.
 * Test count: `python -m pytest tests -q` → 81 passed.
