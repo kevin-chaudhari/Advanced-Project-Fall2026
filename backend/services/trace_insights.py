@@ -7,8 +7,9 @@ Trace insights — the Agent-Viz features for one trace, inside the Trace explor
 * Compare: any two traces aligned step by step and agent by agent.
 
 AgentTrace stores messages and events but not the ordered audit trail, so every diagnosis also writes a
-compact snapshot (``trace_snapshots`` in the Experiment Lab database). Traces made before this existed
-have no snapshot; the API says so and the UI offers a re-run.
+compact snapshot (``trace_snapshots`` in the AgentTrace database, analysis_store.db, next to the trace it
+describes, so it travels with the trace when that database is shared). Traces made before this existed have no
+snapshot; the API says so and the UI offers a re-run.
 """
 
 from __future__ import annotations
@@ -26,9 +27,33 @@ _DDL = """CREATE TABLE IF NOT EXISTS trace_snapshots (
     trace_id TEXT PRIMARY KEY, created_at TEXT NOT NULL, snapshot_json TEXT NOT NULL)"""
 
 
+def _sconn() -> sqlite3.Connection:
+    """Snapshots live in the trace database, beside agent_traces, not in the (git-ignored) Lab database."""
+    c = sqlite3.connect(ex._trace_db_path(), timeout=30)
+    c.row_factory = sqlite3.Row
+    return c
+
+
 def init_tables() -> None:
-    with ex._lock, ex._conn() as c:
+    with ex._lock, _sconn() as c:
         c.execute(_DDL)
+    _migrate_from_lab_db()
+
+
+def _migrate_from_lab_db() -> None:
+    """Snapshots used to be stored in experiments.db; copy any found there into the trace database once."""
+    try:
+        with ex._lock, ex._conn() as old:
+            if not old.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='trace_snapshots'").fetchone():
+                return
+            rows = [tuple(r) for r in old.execute("SELECT trace_id, created_at, snapshot_json FROM trace_snapshots")]
+            with _sconn() as new:
+                new.executemany("INSERT OR IGNORE INTO trace_snapshots VALUES (?,?,?)", rows)
+            old.execute("DROP TABLE trace_snapshots")
+        if rows:
+            logger.info("Moved %d trace snapshots from the Lab database to the trace database", len(rows))
+    except Exception as exc:
+        logger.warning("Could not move trace snapshots: %s", exc)
 
 
 def store_snapshot(question: str, result: Dict[str, Any], top_k: int) -> None:
@@ -61,15 +86,19 @@ def store_snapshot(question: str, result: Dict[str, Any], top_k: int) -> None:
             "steps": ex.compact_steps(h.get("timeline") or [], evidence),
             "llm_mode": h.get("llm_mode"),
         }
-        with ex._lock, ex._conn() as c:
+        with ex._lock, _sconn() as c:
+            c.execute(_DDL)
             c.execute("INSERT OR REPLACE INTO trace_snapshots VALUES (?,?,?)", (tid, ex._now(), json.dumps(snap, default=str)))
     except Exception as exc:          # observability must never break a diagnosis
         logger.warning("Could not store trace snapshot: %s", exc)
 
 
 def get_snapshot(trace_id: str) -> Optional[Dict[str, Any]]:
-    with ex._conn() as c:
-        row = c.execute("SELECT snapshot_json FROM trace_snapshots WHERE trace_id=?", (trace_id,)).fetchone()
+    try:
+        with _sconn() as c:
+            row = c.execute("SELECT snapshot_json FROM trace_snapshots WHERE trace_id=?", (trace_id,)).fetchone()
+    except sqlite3.OperationalError:          # table not created yet
+        return None
     if not row:
         return None
     snap = json.loads(row["snapshot_json"])

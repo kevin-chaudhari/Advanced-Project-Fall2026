@@ -237,3 +237,59 @@ def test_trace_signal_for_unchecked_auto_approval(monkeypatch):
     sig = {s["id"]: s for s in ti.signals(snap)}
     assert "auto_no_second_check" not in sig
     assert "3 synthetic" in sig["double_check_synthetic"]["detail"]
+
+
+def test_snapshots_live_in_trace_db_and_migrate(tmp_path, monkeypatch):
+    """Step snapshots are stored next to the traces (shared via git), and old ones move out of the Lab DB."""
+    import sqlite3
+    from services import trace_insights as ti
+    monkeypatch.setattr(ex, "DB_PATH", str(tmp_path / "exp.db"))
+    monkeypatch.setenv("AGENT_TRACE_DB_PATH", str(tmp_path / "traces.db"))
+    with ex._conn() as c:              # an old-style snapshot in the Lab database
+        c.execute(ti._DDL)
+        c.execute("INSERT INTO trace_snapshots VALUES (?,?,?)", ("TR-old", "2026-01-01T00:00:00Z", '{"trace_id": "TR-old", "steps": []}'))
+    ti.init_tables()
+    assert ti.get_snapshot("TR-old")["trace_id"] == "TR-old"
+    with ex._conn() as c:
+        assert not c.execute("SELECT 1 FROM sqlite_master WHERE name='trace_snapshots'").fetchone()
+    ti.store_snapshot("q", {"harness": {"trace_id": "TR-new", "timeline": [], "evidence": [], "agents": {}}}, 8)
+    with sqlite3.connect(tmp_path / "traces.db") as c:
+        ids = {r[0] for r in c.execute("SELECT trace_id FROM trace_snapshots")}
+    assert ids == {"TR-old", "TR-new"}
+
+
+def test_sweep_can_shift_all_sensors_together():
+    from services.experiments import design_runs
+    q = "Conveyor motor: temperature 70 C, vibration 0.3 g, pressure 50 PSI. What is wrong?"
+    runs = design_runs("sensor_sweep", {"question": q, "factors": {"all_pct": [-20, 0, 20]}})
+    joint = [r for r in runs if r.get("factor") == "all_sensors"]
+    assert [r["value"] for r in joint] == [-20.0, 20.0]          # 0% is the baseline, not a run
+    assert "temperature 56" in joint[0]["question"] and "pressure 40" in joint[0]["question"]
+    import pytest
+    with pytest.raises(ValueError):
+        design_runs("sensor_sweep", {"question": "Pump: temperature 70 C. What is wrong?", "factors": {"all_pct": [10]}})
+
+
+def test_sweep_can_shift_chosen_sensors_together():
+    from services.experiments import design_runs
+    import pytest
+    q = "Conveyor motor: temperature 70 C, vibration 0.3 g, pressure 50 PSI. What is wrong?"
+    runs = design_runs("sensor_sweep", {"question": q, "factors": {"all_pct": [10], "joint_sensors": ["temperature", "vibration"]}})
+    joint = [r for r in runs if r.get("factor") == "joint"]
+    assert len(joint) == 1 and "temperature 77" in joint[0]["question"] and "vibration 0.33" in joint[0]["question"]
+    assert "pressure 50" in joint[0]["question"]                  # not chosen: unchanged
+    with pytest.raises(ValueError):                                # a sensor without a reading can't be shifted by %
+        design_runs("sensor_sweep", {"question": q, "factors": {"all_pct": [10], "joint_sensors": ["temperature", "current"]}})
+
+
+def test_analysis_can_use_another_run_as_the_reference():
+    runs = [_run(0, "Gearbox", ["a", "b"], baseline=True), _run(1, "Gearbox", ["a", "b"]),
+            _run(2, "Seal", ["a", "x"]), _run(3, "Seal", ["a", "x"])]
+    orig = ex.analyse(runs, runs[0], None, "robustness")
+    assert orig["runs_changed_vs_baseline"]["answer"] == 2 and orig["verdict"] is not None
+    a = ex.analyse(runs, runs[2], None, "robustness", anchor=runs[0])
+    assert a["baseline"]["answer"] == "Seal"
+    assert a["runs_changed_vs_baseline"]["answer"] == 2          # runs 0 and 1 differ from run 2
+    assert a["verdict"] is None                                   # robustness verdict is for the original only
+    pts = a["factors"][0]["points"]                               # the original baseline still anchors the axis
+    assert any(p["run_index"] == 0 for p in pts)

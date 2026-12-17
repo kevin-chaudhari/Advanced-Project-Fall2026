@@ -118,7 +118,7 @@ export function TracePicker({ current, onCompare }) {
         {sameQ.length > 0 && <button type="button" onClick={() => setPicked(sameQ.slice(0, 11))} className="rounded-md border border-line px-2 py-1 font-medium text-ink hover:bg-well">Pick reruns of the same question ({sameQ.length})</button>}
         <label className="inline-flex items-center gap-1.5 text-muted"><input type="checkbox" className="accent-primary-700" checked={origin === 'all'} onChange={(e) => setOrigin(e.target.checked ? 'all' : 'live')} />include experiment runs</label>
         <button type="button" disabled={!picked.length} onClick={() => onCompare([current.trace_id, ...picked])} className="btn-primary ml-auto py-1.5 text-[12.5px]">
-          Compare {picked.length + 1} traces
+          {picked.length ? `Compare ${picked.length + 1} traces` : 'Pick at least one more trace'}
         </button>
       </div>
       <p className="mt-1.5 text-[11.5px] text-muted">This trace is the reference (first column). Pick up to 11 more.</p>

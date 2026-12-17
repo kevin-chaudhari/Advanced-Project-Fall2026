@@ -39,6 +39,7 @@ class CreateRequest(BaseModel):
     factors: Dict[str, Any] = Field(default_factory=dict,
                                     description="sensor_sweep: {sensor: [values]}; settings: {data_mode: [...], top_k: [...], drop_evidence: n}")
     source_trace_id: Optional[str] = None
+    parent_experiment_id: Optional[str] = Field(default=None, description="set when this experiment refines another one")
 
 
 class ReviewRequest(BaseModel):
@@ -99,6 +100,10 @@ def build_router(get_runtime: Callable[[], Any]) -> APIRouter:
                 "bands": ex.reading_bands(kb, req.data_mode)}
         if not spec["question"]:
             raise HTTPException(status_code=400, detail="question is required")
+        if req.parent_experiment_id:
+            parent = ex.get_experiment(req.parent_experiment_id, light=True)
+            if parent:
+                spec["parent_experiment"] = {"experiment_id": req.parent_experiment_id, "name": parent.get("name") or ""}
         try:
             exp_id = ex.create_experiment(req.name.strip(), req.kind, spec, req.source_trace_id, _versions(_rt()))
         except ValueError as exc:
@@ -112,8 +117,11 @@ def build_router(get_runtime: Callable[[], Any]) -> APIRouter:
         return {"items": ex.list_experiments(limit, source_trace_id, kind)}
 
     @router.get("/{exp_id}")
-    async def get_one(exp_id: str, light: bool = False):
-        out = ex.get_experiment(exp_id, _embedder_id(), light=light)
+    async def get_one(exp_id: str, light: bool = False, ref: Optional[int] = None):
+        try:
+            out = ex.get_experiment(exp_id, _embedder_id(), light=light, ref=ref)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
         if not out:
             raise HTTPException(status_code=404, detail="Experiment not found")
         return out

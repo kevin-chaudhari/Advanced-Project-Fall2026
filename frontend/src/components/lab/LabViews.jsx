@@ -1,23 +1,27 @@
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useContext, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, ChevronRight, Flag } from 'lucide-react'
 import { cx } from '../ui'
 import { ReviewDecision } from '../primitives'
+import { RefContext, RunCard } from './GridChart'
 
 /*
  * Experiment Lab result views. Everything here is computed by the backend from real runs
  * (GET /experiments/{id}); these components only lay it out.
  */
 
-// warm categorical palette that sits on the cream theme; answers keep their colour across views
-const ANSWER_COLORS = ['#6E5A3E', '#5C726F', '#A9773A', '#8E463D', '#66745A', '#3B3731', '#B79A6E', '#475957', '#C18D4D', '#7D6F8A']
+// mid-tone categorical palette (distinct hues, not bright) that sits on the cream theme; answers keep their colour across views
+const ANSWER_COLORS = ['#3D6E8F', '#B0603A', '#4F8A5B', '#7A5C9E', '#B8902E', '#2F8A87', '#A3485D', '#6E5A3E', '#5C7A2E', '#5A6B8C']
 
 export function useAnswerColors(analysis) {
   return useMemo(() => {
     const order = []
     const push = (a) => { if (a && !order.includes(a)) order.push(a) }
+    push(analysis?.original_baseline_answer)       // colours don't move when another run becomes the reference
     push(analysis?.baseline?.answer)
     Object.entries(analysis?.answer_counts || {}).sort((a, b) => b[1] - a[1]).forEach(([a]) => push(a))
+    // diagnoses an agent proposed that never became a final answer still get their own colour (not a shared grey)
+    ;(analysis?.agents || []).forEach((ag) => (ag.cells || []).forEach((c) => push(c.finding)))
     const map = Object.fromEntries(order.map((a, i) => [a, ANSWER_COLORS[i % ANSWER_COLORS.length]]))
     return (a) => map[a] || '#8A8170'
   }, [analysis])
@@ -235,6 +239,7 @@ export function StepDivergence({ steps, firstKey, colorOf, total }) {
 
 /** Step ribbons: one row per run (one example per diagnosis, or all runs), one cell per aligned step; dark cells differ from the baseline. */
 export function StepRibbons({ runs, allRuns, divergence, colorOf }) {
+  const refWord = useContext(RefContext).active ? 'reference' : 'baseline'
   const [hover, setHover] = useState(null)
   const [showAll, setShowAll] = useState(false)
   const keys = divergence.map((d) => d.key)
@@ -264,13 +269,13 @@ export function StepRibbons({ runs, allRuns, divergence, colorOf }) {
     const extra = s !== undefined && baseSig[k] === undefined && r !== base
     const name = numberedName({ key: k }, num[k])
     return (
-      <span key={k} onMouseEnter={() => setHover({ k, s, r })} onMouseLeave={() => setHover(null)}
+      <span key={k} onMouseEnter={() => setHover({ k, s, r })}
         className={cx('h-6 min-w-[8px] flex-1 rounded-[2px]', s === undefined ? 'bg-transparent border border-dashed border-line' : diff ? 'bg-ink' : extra ? 'bg-warning-500' : 'bg-primary-200')}
         title={s !== undefined ? `${name}: ${s}` : `${name}: did not run`} />
     )
   })
   return (
-    <div>
+    <div onMouseLeave={() => setHover(null)}>
       {allRuns?.length > (runs || []).length && (
         <label className="mb-3 inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-muted">
           <input type="checkbox" className="accent-primary-700" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />
@@ -297,7 +302,7 @@ export function StepRibbons({ runs, allRuns, divergence, colorOf }) {
               {newGroup && !r.is_baseline && <p className="pt-1 text-[11.5px] font-medium text-muted"><AnswerChip answer={`${r.answer} · ${counts[r.answer]} run${counts[r.answer] === 1 ? '' : 's'}`} color={colorOf(r.answer)} /></p>}
               <div className={cx('grid grid-cols-1 gap-1 sm:grid-cols-[200px_minmax(0,1fr)] sm:items-center sm:gap-3', showAll && changed && 'rounded-md bg-warning-50/70 ring-1 ring-warning-500/40')}>
                 <div className="min-w-0 pl-1">
-                  <p className="truncate text-[12.5px] font-medium text-ink">{r.label}{r.is_baseline && <span className="ml-1.5 text-[10.5px] uppercase tracking-wide text-muted">baseline</span>}</p>
+                  <p className="truncate text-[12.5px] font-medium text-ink">{r.label}{r.is_baseline && <span className="ml-1.5 text-[10.5px] uppercase tracking-wide text-muted">{refWord}</span>}</p>
                   <AnswerChip answer={`${r.answer} · ${pct(r.confidence)}`} color={colorOf(r.answer)} className="text-muted" />
                   {showAll && changed && <p className="text-[10.5px] font-medium text-warning-700">{[r.answer_changed && 'answer changed', r.review_changed && 'review changed'].filter(Boolean).join(', ')}</p>}
                   {r.auto_no_check && <p className="text-[10.5px] font-medium text-danger-700">auto-approved, no second check</p>}
@@ -311,11 +316,11 @@ export function StepRibbons({ runs, allRuns, divergence, colorOf }) {
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-muted">
         <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-[2px] bg-primary-200" />same decision as baseline</span>
         <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-[2px] bg-ink" />different decision</span>
-        <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-[2px] bg-warning-500" />step the baseline never ran</span>
+        <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-[2px] bg-warning-500" />step the {refWord} never ran</span>
         <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-[2px] border border-dashed border-line" />step skipped</span>
         {showAll && <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-[2px] bg-warning-50 ring-1 ring-warning-500/40" />answer or review changed vs baseline</span>}
       </div>
-      <p className="mt-2 min-h-[20px] text-[12px] text-ink" aria-live="polite">
+      <p className="mt-2 h-[36px] overflow-hidden text-[12px] leading-[18px] text-ink line-clamp-2" aria-live="polite">
         {hover ? <><b>{numberedName({ key: hover.k }, num[hover.k])}</b> in “{hover.r.label}”: {hover.s !== undefined ? hover.s : 'did not run'}</> : <span className="text-muted">Hover a cell to see the decision made at that step. Columns follow the baseline’s order (numbers = its step numbers); “+” marks steps only other runs made, placed where they ran.</span>}
       </p>
     </div>
@@ -324,6 +329,7 @@ export function StepRibbons({ runs, allRuns, divergence, colorOf }) {
 
 /** All runs, with links to their traces and a two-run picker for the aligned compare. */
 export function RunsTable({ runs, colorOf, selected, onToggle, highlight }) {
+  const { active, setRef } = useContext(RefContext)
   return (
     <div className="overflow-x-auto rounded-lg border border-line">
       <table className="w-full text-[12.5px]">
@@ -339,13 +345,16 @@ export function RunsTable({ runs, colorOf, selected, onToggle, highlight }) {
         </thead>
         <tbody>
           {runs.map((r) => (
-            <tr key={r.run_index} id={`run-${r.run_index}`} className={cx('border-t border-line', highlight === r.run_index && 'bg-primary-50')}>
+            <tr key={r.run_index} id={`run-${r.run_index}`} className={cx('group border-t border-line', highlight === r.run_index && 'bg-primary-50')}>
               <td className="px-3 py-1.5">
                 <input type="checkbox" aria-label={`Select ${r.label} for comparison`} disabled={r.status !== 'done'}
                   checked={selected.includes(r.run_index)} onChange={() => onToggle(r.run_index)} className="accent-primary-700" />
               </td>
               <td className="px-3 py-1.5 text-ink">
-                {r.label}{r.is_baseline && <span className="ml-1.5 text-[10.5px] uppercase tracking-wide text-muted">baseline</span>}
+                {r.label}{r.is_baseline && <span className="ml-1.5 text-[10.5px] uppercase tracking-wide text-muted">{active ? 'reference' : 'baseline'}</span>}
+                {active && r.is_original_baseline && <span className="ml-1.5 text-[10.5px] uppercase tracking-wide text-muted">original baseline</span>}
+                {setRef && !r.is_baseline && r.status === 'done' && <button type="button" onClick={(e) => { e.stopPropagation(); setRef(r.run_index) }}
+                  className="ml-2 text-[11px] text-primary-700 underline underline-offset-2 opacity-0 group-hover:opacity-100 focus:opacity-100">use as reference</button>}
                 {r.status !== 'done' && <span className={cx('ml-2 text-[11px]', r.status === 'failed' ? 'text-danger-700' : 'text-muted')}>{r.status}{r.error ? `: ${r.error}` : ''}</span>}
                 {r.check?.auto_no_check && <span className="ml-2 rounded bg-danger-50 px-1 text-[10.5px] font-medium text-danger-700" title="The review gate approved it with no extra evidence search and no council debate">auto-approved, no second check</span>}
                 {r.check?.synthetic_only && <span className="ml-2 rounded bg-warning-50 px-1 text-[10.5px] font-medium text-warning-700" title="The extra evidence search found only synthetic records">double-check: synthetic only</span>}
@@ -370,8 +379,14 @@ const STATE_STYLE = {
 const agentName = (k, fallback) => AGENT_SHORT[k] || fallback || k
 
 /** Agent × run matrix for the whole experiment: each agent's finding per run; outlined cells moved away from the baseline. */
+// every box is coloured by the finding the agent gave; boxes where it matches the baseline are faded,
+// so the changed ones stand out in full colour (with a dark edge)
+const SAME_OPACITY = 0.28
+
 export function AgentMatrix({ agents, runs, colorOf, onPick, stepNumbers }) {
+  const refWord = useContext(RefContext).active ? 'reference' : 'baseline'
   const [hover, setHover] = useState(null)
+  const [pick, setPick] = useState(null)        // clicked cell: details card below, no navigation
   if (!agents?.length) return <p className="text-[13px] text-muted">No agent data recorded for these runs.</p>
   const label = Object.fromEntries(runs.map((r) => [r.run_index, r.label]))
   // the step number at which each agent first acts (baseline order), so rows match the Step by step tab
@@ -381,13 +396,19 @@ export function AgentMatrix({ agents, runs, colorOf, onPick, stepNumbers }) {
     if (ag && n != null && (firstStep[ag] == null || n < firstStep[ag])) { firstStep[ag] = n; firstKey[ag] = k }
   })
   const firstText = (ag) => (firstStep[ag] ? `first acts at step ${firstStep[ag]} · ${stepName({ key: firstKey[ag] })}` : '')
+  const findings = [...new Set(agents.flatMap((a) => a.cells.map((c) => c.finding)).filter(Boolean))]
   return (
-    <div>
+    <div onMouseLeave={() => setHover(null)}>
+      <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-muted">
+        {findings.map((f) => <span key={f} className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-[2px]" style={{ background: colorOf(f) }} />{f}</span>)}
+        <span className="inline-flex items-center gap-1.5 text-ink"><span className="h-3 w-3 rounded-[2px] bg-ink/70 ring-1 ring-inset ring-ink" />full colour = changed vs. the {refWord}</span>
+        <span className="inline-flex items-center gap-1.5"><span className="h-3 w-3 rounded-[2px] bg-ink" style={{ opacity: SAME_OPACITY }} />faded = same as the {refWord}</span>
+      </div>
       <div className="overflow-x-auto">
         <table className="text-[12px]">
           <thead>
             <tr className="text-left text-muted">
-              <th className="sticky left-0 bg-canvas py-1 pr-3 font-medium">Agent</th>
+              <th className="sticky left-0 z-10 bg-canvas py-1 pr-3 font-medium">Agent</th>
               <th className="py-1 pr-3 font-medium whitespace-nowrap">Changed</th>
               {agents[0].cells.map((c) => (
                 <th key={c.run_index} className="px-px pb-1 align-bottom font-normal" title={label[c.run_index]}>
@@ -398,16 +419,18 @@ export function AgentMatrix({ agents, runs, colorOf, onPick, stepNumbers }) {
           <tbody>
             {agents.map((a) => (
               <tr key={a.agent}>
-                <td className="sticky left-0 bg-canvas py-0.5 pr-3 whitespace-nowrap" title={firstText(a.agent) || undefined}>
+                <td className="sticky left-0 z-10 bg-canvas py-0.5 pr-3 whitespace-nowrap" title={firstText(a.agent) || undefined}>
                   <span className="font-medium text-ink">{agentName(a.agent, a.name)}</span>
                   {firstStep[a.agent] && <span className="ml-1.5 text-[11px] tabular-nums text-muted">from step {firstStep[a.agent]}</span>}</td>
                 <td className="py-0.5 pr-3 tabular-nums text-muted whitespace-nowrap">{a.changed_runs}/{a.cells.length - 1}</td>
                 {a.cells.map((c) => (
                   <td key={c.run_index} className="px-px py-0.5">
-                    <button type="button" onClick={() => onPick?.(c.run_index)} onMouseEnter={() => setHover({ a, c })} onMouseLeave={() => setHover(null)}
+                    <button type="button" onClick={() => setPick(pick && pick.a.agent === a.agent && pick.c.run_index === c.run_index ? null : { a, c })} aria-pressed={!!pick && pick.a.agent === a.agent && pick.c.run_index === c.run_index} onMouseEnter={() => setHover({ a, c })}
                       aria-label={`${agentName(a.agent)} in ${label[c.run_index]}: ${c.finding}`}
-                      className={cx('block h-6 w-6 rounded-[3px] focus-ring', c.changed && 'ring-2 ring-ink ring-offset-1 ring-offset-canvas')}
-                      style={{ background: c.finding ? colorOf(c.finding) : 'transparent', opacity: c.finding ? 1 : 0.3 }} />
+                      className={cx('block h-6 w-6 rounded-[3px] focus-ring',
+                        pick && pick.a.agent === a.agent && pick.c.run_index === c.run_index && 'outline outline-2 outline-offset-2 outline-primary-500')}
+                      style={{ background: c.finding ? colorOf(c.finding) : 'transparent', opacity: !c.finding ? 0.3 : c.changed ? 1 : SAME_OPACITY,
+                        boxShadow: c.finding && c.changed ? 'inset 0 0 0 1.5px rgba(23,20,15,0.75)' : undefined }} />
                   </td>
                 ))}
               </tr>
@@ -415,11 +438,23 @@ export function AgentMatrix({ agents, runs, colorOf, onPick, stepNumbers }) {
           </tbody>
         </table>
       </div>
-      <p className="mt-2 min-h-[20px] text-[12px] text-ink" aria-live="polite">
+      <p className="mt-2 h-[36px] overflow-hidden text-[12px] leading-[18px] text-ink line-clamp-2" aria-live="polite">
         {hover ? <><b>{agentName(hover.a.agent, hover.a.name)}</b>{firstText(hover.a.agent) && <span className="text-muted"> ({firstText(hover.a.agent)})</span>} in “{label[hover.c.run_index]}”: {hover.c.finding || 'did not run'}
           {hover.c.confidence != null && ` (${pct(hover.c.confidence)})`}; final answer {hover.c.answer}{hover.c.changed ? ' — changed from baseline' : ''}</>
-          : <span className="text-muted">Colour = the agent's finding. Outlined = different from its baseline finding. “From step n” = the baseline step where the agent first acts (same numbers as Step by step). Hover for details, click to compare that run with the baseline.</span>}
+          : <span className="text-muted">Colour = the finding the agent gave. Full colour = it changed from the {refWord}; faded = same as the {refWord}. “From step n” = the baseline step where the agent first acts (same numbers as Step by step). Hover for details; click a box to see that run and compare it.</span>}
       </p>
+      {pick && (() => {
+        const run = runs.find((r) => r.run_index === pick.c.run_index)
+        const base = runs.find((r) => r.is_baseline)
+        const baseCell = base && pick.a.cells.find((x) => x.run_index === base.run_index)
+        const who = agentName(pick.a.agent, pick.a.name)
+        const said = pick.c.finding ? `${who} said ${pick.c.finding}${pick.c.confidence != null ? ` (${pct(pick.c.confidence)})` : ''}` : `${who} did not run`
+        const vs = !(base && run && run.run_index !== base.run_index && baseCell) ? ''
+          : baseCell.finding === pick.c.finding ? `, the same as in the ${refWord}`
+          : `, but in the ${refWord} it said ${baseCell.finding || 'nothing'}`
+        return <RunCard run={run} label={<>{label[pick.c.run_index]}: <span className="font-normal">{said}{vs}. The run's final answer →</span></>} colorOf={colorOf}
+          baseIndex={base?.run_index} onCompare={(i) => onPick?.(i)} onClose={() => setPick(null)} />
+      })()}
     </div>
   )
 }

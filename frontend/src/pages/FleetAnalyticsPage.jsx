@@ -66,7 +66,7 @@ function Heatmap({ heat }) {
 
 export default function FleetAnalyticsPage() {
   const nav = useNavigate()
-  const [origin, setOrigin] = useState('live')
+  const [origin, setOrigin] = useState('all')     // both by default: few real diagnoses have step recording yet
   const [dataset, setDataset] = useState('')
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
